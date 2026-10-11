@@ -22,6 +22,10 @@
 
 **Cosmos 3** is our newest model family [[Report]](https://research.nvidia.com/labs/cosmos-lab/cosmos3/technical-report.pdf) [[Website]](https://research.nvidia.com/labs/cosmos-lab/cosmos3/). It is a suite of omnimodal world models designed to jointly process and generate language, images, video, audio, and action sequences within a unified Mixture-of-Transformers architecture. By supporting highly flexible input-output configurations, it seamlessly unifies critical modalities for Physical AI — effectively subsuming vision-language models, video generators, world simulators, and world-action models into a single framework. For a guided experience to test out Cosmos3, please visit [[Cosmos]](https://github.com/nvidia/cosmos).
 
+## UMI-FT architecture tutorial (Chinese)
+
+[Cosmos3 model architecture and key UMI variants](https://github.com/ZhyBrian/UMI-FT/blob/main/Cosmos3_模型架构与UMI关键变体详解_codex.md) explains the official MoT and the implemented RGB / history / RGBD / D1 paths with 13 diagrams, tensor shapes, action timing, the exact trainable-parameter allowlist, frozen Wan VAE, training targets, UniPC sampling, and long-rollout feedback. Source audit baseline: `93bd06f`; this documentation update does not change training or inference behavior.
+
 ## Framework Documentation
 
 - [Quickstart](#setup)
