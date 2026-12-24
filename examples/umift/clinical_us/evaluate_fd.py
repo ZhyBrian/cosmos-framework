@@ -342,6 +342,50 @@ def _write_scores(path, results, cases, groups):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _short_identity(args, settings):
+    """Bind a first pass to an immutable checkpoint and roster, ignoring worker scratch paths."""
+    roster = json.loads(args.manifest.read_bytes())
+    del roster["root"]
+    metadata = _dcp_metadata(args.checkpoint)
+    shards = [(p.name, p.stat().st_size, p.stat().st_mtime_ns) for p in sorted(metadata.parent.glob("*.distcp"))]
+    digest = hashlib.sha256(json.dumps([
+        roster, str(metadata.parent.resolve()), shards, asdict(settings), SAMPLING_STEPS,
+        args.split, args.use_labels, args.ring_px, args.max_direction_cosine,
+    ], sort_keys=True).encode())
+    for path in (metadata, args.sft_toml, args.cases, args.donor_cases or args.cases):
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def _reuse_first_seed(args, cases, groups, identity):
+    from examples.umift.clinical_us.benchmark import BenchmarkResult
+    from examples.umift.clinical_us.evaluation import WindowScores
+
+    report_path, scores = args.reuse_first_seed
+    report = json.loads(report_path.read_bytes())
+    if (args.split != "dev" or len(args.seeds) != 3 or report.get("noise_seeds") != args.seeds[:1]
+            or report.get("short_identity") != identity or not report.get("execution_complete")):
+        raise ValueError("First-pass scores require the same development checkpoint, protocol and first seed.")
+    with scores.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != report.get("scores_sha256"):
+            raise ValueError("First-pass score digest mismatch.")
+    people = sorted(set(groups.values()))
+    results = []
+    with gzip.open(scores, "rt", encoding="utf-8") as stream:
+        for case_index, (case, line) in enumerate(zip(cases, stream, strict=True)):
+            row = json.loads(line)
+            patient = groups[case.take_id]
+            if (row["case"] != case_index or row["seed"] != args.seeds[0] or row["base_score"] is not None
+                    or row["score"]["patient_id"] != people.index(patient)
+                    or len(row["score"]["frames"]) != fd.FUTURE_FRAMES):
+                raise ValueError("First-pass case, patient or seed does not match the screening run.")
+            row["case"] = case
+            row["score"]["patient_id"] = patient
+            row["score"] = WindowScores(**row["score"])
+            results.append(BenchmarkResult(**row))
+    return results
+
+
 def benchmark(args, settings: Settings) -> dict:
     from examples.umift.clinical_us import benchmark as suite
 
@@ -364,26 +408,34 @@ def benchmark(args, settings: Settings) -> dict:
     cases = _cases(args.cases, args.mode, args.split, approved, groups)
     donors = cases if args.donor_cases is None else _cases(args.donor_cases, args.mode, args.split, approved, groups)
     common = {"groups": groups, "split": args.split}
+    results = []
     if args.mode == "short":
+        identity = _short_identity(args, settings)
+        if args.reuse_first_seed:
+            results = _reuse_first_seed(args, cases, groups, identity)
         pool = suite.build_short_pool(source, donors, **common)
         run = partial(suite.evaluate_short, source, use_labels=args.use_labels)
     else:
         pool = suite.build_long_pool(source, donors, **common)
         run = partial(suite.evaluate_long, source, pad_dt_s=args.pad_dt_s)
     run = partial(
-        run, **common, donor_pool=pool, seeds=args.seeds,
+        run, **common, donor_pool=pool, seeds=args.seeds[1:] if results else args.seeds,
         ring_px=args.ring_px, max_direction_cosine=args.max_direction_cosine,
     )
     with _reference_predictions(args, settings, run, cases) as reference:
         with _loaded_predictor(args.sft_toml, args.checkpoint, settings) as (predict, evidence):
             with _review(args, cases) as video_sink:
-                results = list(run(cases, predictor=predict, base_predictor=reference, video_sink=video_sink))
+                results.extend(run(cases, predictor=predict, base_predictor=reference, video_sink=video_sink))
             del predict
     if len(results) != len(cases) * len(args.seeds):
         raise RuntimeError("Benchmark did not return the expected case/seed pairs.")
     summary = suite.summarize_benchmark(
         results, bootstrap_draws=args.bootstrap_draws, seed=args.bootstrap_seed, confidence=args.confidence,
     )
+    if args.mode == "short":
+        summary["short_identity"] = identity
+        summary["reused_seeds"] = args.seeds[:1] if args.reuse_first_seed else []
+    summary["reference_seeds"] = sorted({r.seed for r in results if r.base_score is not None})
     if args.score_file is not None and _rank() == 0:
         summary["scores_sha256"] = _write_scores(args.score_file, results, cases, groups)
     missing_pairs = sum(result.mismatch is None for result in results)
@@ -448,6 +500,10 @@ def _parser() -> argparse.ArgumentParser:
         evaluation.add_argument("--review-case-index", type=int, action="append")
         if mode == "short":
             evaluation.add_argument("--use-labels", action="store_true")
+            evaluation.add_argument(
+                "--reuse-first-seed", type=Path, nargs=2, metavar=("REPORT", "SCORES"),
+                help="Reuse a matching single-seed dev screening run without a reference model.",
+            )
         else:
             evaluation.add_argument("--pad-dt-s", required=True, type=float)
     return parser

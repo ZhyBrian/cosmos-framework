@@ -244,3 +244,34 @@ def test_long_review_cli_keeps_selected_case_and_separates_seeds(tmp_path, monke
     assert runner.main() == 0
     assert json.loads(capsys.readouterr().out)["complete"]
     assert recordings == {f"case-000001-seed-{seed}.mp4": list(range(37)) for seed in (41, 44, 47)}
+
+
+def test_short_reuse_matches_fresh_three_seed_scores(tmp_path, monkeypatch, capsys):
+    args, cases, _ = _fixture(tmp_path, "dev")
+    scores = tmp_path / "first.jsonl.gz"
+    report = tmp_path / "first.json"
+    cli = _benchmark_args(args, cases, "short")
+    start = cli.index("--seeds") + 1
+    cli[start:start + 3] = ["42", "43", "44"]
+
+    def run(command):
+        calls, _ = _mock_cosmos(monkeypatch)
+        monkeypatch.setattr(sys, "argv", command)
+        assert runner.main() == 0
+        return json.loads(capsys.readouterr().out), calls
+
+    first, _ = run(cli[:start + 1] + cli[start + 3:] + ["--score-file", str(scores)])
+    report.write_text(json.dumps(first))
+    fresh, all_calls = run(cli)
+    reuse = cli + ["--reuse-first-seed", str(report), str(scores)]
+    merged, calls = run(reuse)
+    assert merged.pop("reused_seeds") == [42] and fresh.pop("reused_seeds") == []
+    assert merged == fresh
+    assert calls == [call for call in all_calls if call[0] != 42] and len(calls) == 12
+
+    with pytest.raises(ValueError, match="development checkpoint"):
+        run(reuse + ["--use-labels"])
+    with scores.open("ab") as stream:
+        stream.write(b"bad")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        run(reuse)
