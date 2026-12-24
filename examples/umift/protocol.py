@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Dependency-light helpers shared by UMI-FT inference and evaluation."""
 
 from __future__ import annotations

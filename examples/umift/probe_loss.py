@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Evaluate the real E1 training loss on the frozen four-window overfit set.
 
 Run once for the base model and once for iter200 under four-rank torchrun, then

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Static contracts for the UMI-FT Cosmos3-Edge forward-dynamics recipe.
 
 This test intentionally avoids importing the training stack so it remains useful on
@@ -129,8 +131,8 @@ def test_toml_and_launcher_expose_safe_stage_profiles() -> None:
     assert 'UMIFT_STAGE="$STAGE"' in launcher
     assert 'trainer.max_iter=$MAX_UPDATES' in launcher
     assert 'job.name=action_fd_umift_edge_${STAGE}' in launcher
-    assert 'I4_ATTN_BACKENDS:=natten' in launcher
-    assert 'I4_ATTN_BACKENDS_MULTIDIM' not in launcher
+    assert 'COSMOS_ATTN_BACKENDS:=natten' in launcher
+    assert 'COSMOS_ATTN_BACKENDS_MULTIDIM' not in launcher
     assert 'EDGE_REVISION="a9d944e2c6a1bf9f48b92ad16348e70c5f1836ba"' in launcher
     assert 'basename "$EDGE_HF_SNAPSHOT_PATH"' in launcher
 

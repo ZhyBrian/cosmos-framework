@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 from __future__ import annotations
 
 import importlib.util
@@ -35,8 +37,8 @@ def test_a40_env_activates_fixed_conda_env_and_checks_actual_python() -> None:
     assert 'CURAND_HOME="$_umift_site/nvidia/curand"' in source
     assert 'CUDNN_HOME="$_umift_site/nvidia/cudnn"' in source
     assert 'NVRTC_HOME="$_umift_site/nvidia/cuda_nvrtc"' in source
-    assert 'I4_ATTN_BACKENDS="${I4_ATTN_BACKENDS:-natten}"' in source
-    assert "unset I4_ATTN_BACKENDS_MULTIDIM" in source
+    assert 'COSMOS_ATTN_BACKENDS="${COSMOS_ATTN_BACKENDS:-natten}"' in source
+    assert "unset COSMOS_ATTN_BACKENDS_MULTIDIM" in source
     assert "VIRTUAL_ENV" not in source
     assert "UV_PYTHON_" not in source
     assert "/data/cosmos_envs" not in source

@@ -114,17 +114,30 @@ def main() -> int:
 
     if args.update_baseline:
         data = json.loads(args.baseline.read_text(encoding="utf-8")) if args.baseline.is_file() else {}
-        data["uv_audit"] = [list(x) for x in sorted({tuple(_finding_key(f)) for f in findings})]
+        versioned = {(kind, name, advisory) for kind, name, _, advisory in data.get("uv_audit_by_version", [])}
+        data["uv_audit"] = [list(x) for x in sorted({tuple(_finding_key(f)) for f in findings} - versioned)]
         args.baseline.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"Updated uv_audit baseline with {len(data['uv_audit'])} entries in {args.baseline}.")
         return 0
 
     baseline_keys: set[tuple[str, str, str]] = set()
+    versioned_keys: set[tuple[str, str, str, str]] = set()
     if not args.no_baseline and args.baseline.is_file():
-        raw = json.loads(args.baseline.read_text(encoding="utf-8")).get("uv_audit", [])
+        baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+        raw = baseline.get("uv_audit", [])
+        # Keep the fork's inherited advisories specific to the reviewed package versions.
+        versioned_keys = {
+            (kind, name, version, advisory)
+            for kind, name, version, advisory in baseline.get("uv_audit_by_version", [])
+        }
         baseline_keys = {(item[0], item[1], item[2]) for item in raw}
 
-    new_findings = [f for f in findings if tuple(_finding_key(f)) not in baseline_keys]
+    new_findings = []
+    for f in findings:
+        if (f.kind, f.package, f.version, f.identifier) in versioned_keys:
+            print(f"TRACKED upstream advisory: {f.package}=={f.version} {f.identifier}")
+        elif tuple(_finding_key(f)) not in baseline_keys:
+            new_findings.append(f)
     baselined_count = len(findings) - len(new_findings)
 
     print(

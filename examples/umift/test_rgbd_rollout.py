@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Failure-critical contracts for E3-Dout long RGBD rollouts and rendering."""
 
 from __future__ import annotations

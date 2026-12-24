@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """D1 metric-depth auxiliary supervision; the original E3 model is unchanged."""
 
 import torch

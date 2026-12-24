@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Frozen B-continuation/D1 candidate evaluation with the E3 RGBD metrics."""
 from __future__ import annotations
 

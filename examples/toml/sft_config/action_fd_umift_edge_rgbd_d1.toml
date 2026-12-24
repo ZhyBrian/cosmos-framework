@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # D1 depth-auxiliary continuation from the E3@3000 RGBD checkpoint.
 # UMIFT_DEPTH_AUX_WEIGHT must be supplied after loss-scale calibration.
 

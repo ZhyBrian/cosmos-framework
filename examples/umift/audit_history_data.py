@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Audit E2-H resolved configs, selected real windows, and metadata-only draw traces."""
 
 from __future__ import annotations

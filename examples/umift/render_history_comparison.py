@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Render audited E2-H six-panel comparisons for one H/start manifest."""
 
 from __future__ import annotations

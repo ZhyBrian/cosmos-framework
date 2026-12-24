@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """E3-Dout float RGBD inference, isolated from the frozen RGB-only interface."""
 from __future__ import annotations
 

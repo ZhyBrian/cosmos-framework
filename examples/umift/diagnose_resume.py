@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Trace update 6 of the UMI Edge FD run without changing its computation.
 
 Invoke this module with the same arguments passed to ``cosmos_framework.scripts.train``.
@@ -309,7 +311,7 @@ def main() -> None:
             key: os.environ.get(key)
             for key in (
                 "WORLD_SIZE", "RANK", "LOCAL_RANK", "MASTER_ADDR", "MASTER_PORT",
-                "I4_ATTN_BACKENDS", "I4_ATTN_BACKENDS_MULTIDIM", "COSMOS_DEVICE",
+                "COSMOS_ATTN_BACKENDS", "COSMOS_ATTN_BACKENDS_MULTIDIM", "COSMOS_DEVICE",
                 "DATASET_PATH", "BASE_CHECKPOINT_PATH", "WAN_VAE_PATH", "EDGE_HF_SNAPSHOT_PATH",
             )
         },

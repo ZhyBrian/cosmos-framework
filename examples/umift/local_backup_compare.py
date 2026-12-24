@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Score and render one local UMI anchor window, with optional A40 reference."""
 
 from __future__ import annotations

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # E3-only fixed-candidate selection and complete RGBD suffix evaluation.
 set -euo pipefail
 cd /data/cosmos-framework

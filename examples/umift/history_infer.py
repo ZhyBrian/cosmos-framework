@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Inference contracts for E2-H, without changing the frozen E1 interface."""
 
 from __future__ import annotations

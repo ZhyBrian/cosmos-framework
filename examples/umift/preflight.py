@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """E0 checks for the UMI-FT Cosmos3-Edge forward-dynamics experiment.
 
 No subcommand enters the trainer loop. ``attention`` is a one-GPU SM86 BF16
@@ -235,7 +237,7 @@ def environment_report(artifacts: dict[str, str] | None = None) -> dict[str, Any
         "platform": platform.platform(),
         "env": {key: os.environ.get(key) for key in (
             "CUDA_VISIBLE_DEVICES", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE",
-            "I4_ATTN_BACKENDS", "I4_ATTN_BACKENDS_MULTIDIM",
+            "COSMOS_ATTN_BACKENDS", "COSMOS_ATTN_BACKENDS_MULTIDIM",
         )},
     }
     try:
@@ -290,8 +292,8 @@ def run_config(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def run_attention() -> dict[str, Any]:
-    os.environ["I4_ATTN_BACKENDS"] = "natten"
-    assert "I4_ATTN_BACKENDS_MULTIDIM" not in os.environ, "unset I4_ATTN_BACKENDS_MULTIDIM for ordinary varlen"
+    os.environ["COSMOS_ATTN_BACKENDS"] = "natten"
+    assert "COSMOS_ATTN_BACKENDS_MULTIDIM" not in os.environ, "unset COSMOS_ATTN_BACKENDS_MULTIDIM for ordinary varlen"
     assert os.environ.get("CUDA_VISIBLE_DEVICES") == "0", (
         "attention probe requires the caller to set CUDA_VISIBLE_DEVICES=0 exactly"
     )

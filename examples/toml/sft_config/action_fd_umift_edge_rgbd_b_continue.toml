@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # B continuation from the E3@3000 RGBD checkpoint, with fresh optimizer state.
 
 [job]

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """D1-only model wiring checks without loading the CUDA model dependencies."""
 import ast
 from pathlib import Path

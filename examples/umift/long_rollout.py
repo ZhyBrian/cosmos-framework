@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Open-loop, full-episode Edge FD rollout using the frozen E1 weights.
 
 Only I0 is observed. Each later chunk conditions on the previous generated end

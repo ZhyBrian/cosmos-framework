@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Collect traceable evidence for UMI's iteration-seeded resume contract."""
 
 from __future__ import annotations

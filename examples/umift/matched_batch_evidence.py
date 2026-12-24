@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Record the first matched UMI-FT training microbatches for arm comparison."""
 
 from __future__ import annotations

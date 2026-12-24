@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Calibrate D1 weight from 32 training windows; no parameter updates or test data."""
 import argparse
 import json

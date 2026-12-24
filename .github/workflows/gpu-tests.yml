@@ -68,6 +68,50 @@ jobs:
       contents: read
       pull-requests: read
 
+  umift-cpu:
+    needs: pre-commit
+    name: UMI-FT CPU regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.29"
+      - name: Install CPU test dependencies
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/umift-venv"
+          source "$RUNNER_TEMP/umift-venv/bin/activate"
+          uv pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0
+          uv pip install pytest==9.0.2 numpy==2.2.6 zarr==2.18.7 numcodecs==0.15.2 av==17.1.0 \
+            scipy==1.17.1 scikit-image==0.26.0 imageio-ffmpeg==0.6.0 pillow==12.2.0 \
+            pandas==2.2.3 tqdm==4.67.3 cattrs==26.1.0 attrs==25.4.0 einops==0.8.2 hydra-core==1.3.2 loguru==0.7.3 pyyaml==6.0.3 pydantic==2.12.5
+      - name: Test UMI-FT and sequence packing without a GPU or model downloads
+        env:
+          OMP_NUM_THREADS: "1"
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+        run: |
+          source "$RUNNER_TEMP/umift-venv/bin/activate"
+          args=(--import-mode=importlib --noconftest -c /dev/null -p no:cacheprovider -q --tb=short -rs)
+          python -m pytest "${args[@]}" tests/*umift*test.py examples/umift/*test*.py
+          python -m pytest "${args[@]}" cosmos_framework/data/sequence_packing/common/{modality,sequence}_test.py
+          # These file-based tests load just the UMI datasets, without importing the LeRobot registry.
+          d="$RUNNER_TEMP/umift-tests"
+          mkdir -p "$d"
+          src="$PWD/cosmos_framework/data/generator/action/datasets"
+          ln -s "$src/umift_zarr_dataset.py" "$d/"
+          for f in "$src"/umift*test.py; do
+            ln -s "$f" "$d/"
+            python -m pytest "${args[@]}" "$d/${f##*/}"
+          done
+
   changes:
     needs: pre-commit
     name: Detect GPU-relevant changes
@@ -82,10 +126,16 @@ jobs:
       - id: filter
         name: Check changed paths
         env:
+          H200_ENABLED: ${{ github.repository == 'NVIDIA/cosmos-framework' || vars.COSMOS_H200_CI == 'true' }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
+          if [[ "$H200_ENABLED" != true ]]; then
+            echo "run_gpu=false" >> "$GITHUB_OUTPUT"
+            echo "H200 tests skipped. Set COSMOS_H200_CI=true only on a repository with trusted GPU runners." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           changed_files="$RUNNER_TEMP/gpu-changed-files"
           # A force push can leave the previous tip outside the fetched history.
           for sha in "$BASE_SHA" "$HEAD_SHA"; do
@@ -117,14 +167,15 @@ jobs:
 
   # Keep the existing required check meaningful: GitHub accepts a skipped job.
   unittest:
-    needs: [pre-commit, changes, gpu-unittest]
+    needs: [pre-commit, changes, umift-cpu, gpu-unittest]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Verify the GPU unit test result
+      - name: Verify CPU and requested GPU test results
         env:
+          CPU_RESULT: ${{ needs.umift-cpu.result }}
           LINT_RESULT: ${{ needs.pre-commit.result }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           RUN_GPU: ${{ needs.changes.outputs.run_gpu }}
@@ -134,8 +185,12 @@ jobs:
             echo "::error::See pre-commit for the PR authorization and lint result."
             exit 1
           fi
-          if [[ "$CHANGES_RESULT" == success && "$RUN_GPU" == false ]]; then
-            echo "No GPU tests required for these paths."
+          if [[ "$CPU_RESULT" != success || "$CHANGES_RESULT" != success ]]; then
+            echo "::error::CPU regression or GPU selection failed."
+            exit 1
+          fi
+          if [[ "$RUN_GPU" == false ]]; then
+            echo "CPU regression passed. GPU tests were not requested."
             exit 0
           fi
           if [[ "$UNITTEST_RESULT" != success ]]; then

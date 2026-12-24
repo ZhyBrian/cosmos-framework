@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Render audited 12-panel RGB/depth comparisons for E3-Dout suffix rollouts."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Score the preregistered three-session, first-window E1-R reference panel."""
 
 from __future__ import annotations

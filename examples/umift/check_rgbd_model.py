@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Four-rank E3 correctness gate on training windows, including both future modalities."""
 from __future__ import annotations
 

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Convert the fixed local Cosmos3-Edge HF snapshot to the E1 model-only DCP.
 
 This experiment-local converter deliberately bypasses the public-config alias

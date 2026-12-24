@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """E3-Dout full-suffix RGBD rollout with float feedback and frozen actions."""
 
 from __future__ import annotations

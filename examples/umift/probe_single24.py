@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Run the E1-R trainer under a 24 GiB PyTorch allocator cap on one GPU.
 
 Launch this wrapper with ``torchrun --nproc_per_node=1``.  It deliberately

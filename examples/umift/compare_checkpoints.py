@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Compare two Cosmos distributed training checkpoints without model construction.
 
 The comparator reads DCP metadata and individual storage records directly.  It

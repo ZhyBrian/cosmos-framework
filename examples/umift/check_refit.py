@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Read-only E1-R population, sampling and resolved-recipe audit; no CUDA work."""
 
 from __future__ import annotations

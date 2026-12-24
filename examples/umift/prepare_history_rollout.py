@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Bind the immutable E1 suffix fixtures to an E2-H selected checkpoint."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Bind immutable E1 video/action fixtures to E1-R weights without regenerating fixtures."""
 
 from __future__ import annotations

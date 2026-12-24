@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Evaluate the registered +500-update extension candidates (1250/1500) for one
 # arm and re-select over all six steps; writes selected_ext.json alongside the
 # untouched stage-2 selected.json.

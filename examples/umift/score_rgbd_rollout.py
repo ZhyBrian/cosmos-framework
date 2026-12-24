@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Read-only session-equal scoring for complete E3-Dout RGBD suffix rollouts."""
 
 from __future__ import annotations

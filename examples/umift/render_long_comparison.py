@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Render audited full-episode or midstart-suffix Cosmos3 E1 comparisons.
 
 CPU only.  This consumes immutable prepared truth and saved inference arrays; it

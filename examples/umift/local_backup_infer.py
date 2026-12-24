@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Single-GPU, explicit-window UMI inference from a local DCP backup.
 
 The frozen evaluation entry points retain their original launch and sampling

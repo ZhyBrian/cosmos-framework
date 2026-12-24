@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Cosmos3-Edge UMI-FT RGB/action forward dynamics. One trainer iteration is one
 # optimizer update; grad_accum_iter=4 consumes four microbatches per rank/update.
 

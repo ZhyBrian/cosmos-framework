@@ -1,4 +1,5 @@
-#!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Source this file before UMI-FT E0/E1 commands on the A40 host.
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
@@ -68,7 +69,7 @@ export CUDNN_HOME="$_umift_site/nvidia/cudnn"
 export NVRTC_HOME="$_umift_site/nvidia/cuda_nvrtc"
 export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
 export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
-export I4_ATTN_BACKENDS="${I4_ATTN_BACKENDS:-natten}"
-unset I4_ATTN_BACKENDS_MULTIDIM
+export COSMOS_ATTN_BACKENDS="${COSMOS_ATTN_BACKENDS:-natten}"
+unset COSMOS_ATTN_BACKENDS_MULTIDIM
 
 unset _umift_component _umift_conda_root _umift_conda_sh _umift_env _umift_python _umift_python_real _umift_site

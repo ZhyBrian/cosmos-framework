@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 import copy
 from pathlib import Path
 from types import ModuleType, SimpleNamespace

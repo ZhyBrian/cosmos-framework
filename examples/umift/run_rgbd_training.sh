@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Fixed-budget E3 joint RGBD training; candidate evaluation is a separate frozen-protocol step.
 set -euo pipefail
 cd /data/cosmos-framework

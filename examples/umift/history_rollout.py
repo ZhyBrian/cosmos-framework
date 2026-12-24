@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Run E2-H open-loop rollouts from frozen UMI-FT suffix manifests."""
 
 from __future__ import annotations

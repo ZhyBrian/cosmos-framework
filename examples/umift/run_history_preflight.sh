@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Sequential A40 preflight for E2 history data, model loading, short training, and 24 GiB proxy.
 set -euo pipefail
 

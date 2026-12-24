@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """CPU/Gloo end-to-end check for the UMI-FT factory and PackingDataLoader."""
 
 from __future__ import annotations

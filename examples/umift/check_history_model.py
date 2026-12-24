@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Run the four-rank E2 history model correctness preflight on one real window per rank."""
 
 from __future__ import annotations

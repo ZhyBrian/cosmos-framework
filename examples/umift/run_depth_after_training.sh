@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Continue the authorized evaluation/video workflow after this arm finishes.
 set -euo pipefail
 cd /data/cosmos-framework

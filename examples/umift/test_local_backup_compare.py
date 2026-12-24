@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Pure numpy contracts for local window comparison and raw depth scoring."""
 
 from __future__ import annotations

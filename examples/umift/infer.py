@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Generate Cosmos3 Edge UMI-FT FD predictions for offline evaluation.
 
 Run this script inside the prepared Cosmos GPU environment.  Heavy framework

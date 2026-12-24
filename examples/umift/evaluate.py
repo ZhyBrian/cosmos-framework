@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Offline, session-balanced evaluation for the Cosmos3 UMI-FT E1 protocol.
 
 The scorer consumes saved RGB predictions.  It intentionally does not pretend

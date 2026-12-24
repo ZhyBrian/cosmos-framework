@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # E3-only correctness checks; preserves all prior E1/E2 runs and source data.
 set -euo pipefail
 cd /data/cosmos-framework

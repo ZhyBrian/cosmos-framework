@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Prepare 33%/67% observed-frame suffixes from immutable P8 inputs.
 
 Physical A/Z/S action streams are sliced before regrouping. No model is loaded,

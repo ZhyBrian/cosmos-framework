@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Prepare frozen E1 evaluation rosters and action-permutation controls on CPU."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Freeze and evaluate the common E2-H held-out checkpoint-selection windows."""
 
 from __future__ import annotations

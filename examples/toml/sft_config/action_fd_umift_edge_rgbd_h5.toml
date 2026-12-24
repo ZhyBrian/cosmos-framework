@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Cosmos3-Edge UMI-FT RGBD/action forward dynamics with a 5-frame RGBD history.
 
 [job]

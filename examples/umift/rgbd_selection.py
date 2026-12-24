@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Frozen E3-Dout selection; RGB and depth criteria are explicit protocol fields."""
 from __future__ import annotations
 

@@ -3620,6 +3620,16 @@
       "a27132559dc8896266289277e39a8dfccd5cddb8a4f0d25134b8a980a1937d51"
     ],
     [
+      "examples/launch_sft_action_fd_umift_edge.sh",
+      "internal-env-var",
+      "1e99be49d7976bdbd7e05300d3d5079c962242e1219d57600058458d3f3854ca"
+    ],
+    [
+      "examples/launch_sft_action_fd_umift_edge.sh",
+      "internal-env-var",
+      "79bc464be49303aa9b5cfd9a3f9e6850c224f812de0a1e9a2223031609d2480d"
+    ],
+    [
       "examples/toml/sft_config/action_fd_droid_posttrain.toml",
       "internal-env-var",
       "59a78791b88c483849bbca6e7015fd18f58075c2b7b61c3daf7828a3ec789692"
@@ -3640,6 +3650,46 @@
       "7fb63cba8fe4ed04358247ed05e24554960583964e2ec87bb5574a08c817908f"
     ],
     [
+      "examples/umift/probe_loss.py",
+      "internal-env-var",
+      "6ad37396b018f427f2dc8ee93e4c6144ae3918272328c86c9e23dcdd0bbd4f03"
+    ],
+    [
+      "examples/umift/probe_single24.py",
+      "internal-env-var",
+      "b3511d5c40b53bbe18db3a3daeabdbbda8a0688232670fe4643243beaf040efe"
+    ],
+    [
+      "examples/umift/run_depth_training.sh",
+      "internal-env-var",
+      "f9c575f3d82915439962df873fa1c59dfb9479b76558ec837fd23133d209f88b"
+    ],
+    [
+      "examples/umift/run_depth_training_ext.sh",
+      "internal-env-var",
+      "f9c575f3d82915439962df873fa1c59dfb9479b76558ec837fd23133d209f88b"
+    ],
+    [
+      "examples/umift/run_history_experiment.sh",
+      "internal-env-var",
+      "c8319f494065d3f410d7a42058183372348ff813b6e68721bada05428cd80891"
+    ],
+    [
+      "examples/umift/run_history_preflight.sh",
+      "internal-env-var",
+      "24db7597b3d43e46b12658eeef12da2516fb7bde8f45dd845102f43c3763ccb7"
+    ],
+    [
+      "examples/umift/run_rgbd_preflight.sh",
+      "internal-env-var",
+      "280929297b05c9e0e19a14ba5d60c4b317f8a5d0f8c18775a7ac733ff1ddb361"
+    ],
+    [
+      "examples/umift/run_rgbd_training.sh",
+      "internal-env-var",
+      "7a7cfc2bb506780c80e26c48cf952c155cb7dabd7167f8962740498d8235d2d8"
+    ],
+    [
       "packages/ludus-renderer/ludus_renderer/clipgt.py",
       "legacy-internal-name",
       "0e03f2f866ca41cc574197a7fd2e477ae46e0545772c9c8875d5dfa9af39c49d"
@@ -3653,6 +3703,16 @@
       "packages/ludus-renderer/ludus_renderer/clipgt.py",
       "legacy-internal-name",
       "b5ed4caf58b245cc6e321c092f5e161dbccfdba137c3db28f47afaca79eda09a"
+    ],
+    [
+      "tests/action_fd_umift_edge_config_test.py",
+      "internal-env-var",
+      "5b287fa891f57a4e55fcee187198463369384ffd41451636b45953c75f236904"
+    ],
+    [
+      "tests/action_fd_umift_edge_config_test.py",
+      "internal-env-var",
+      "f7f032c8651ba38fae0116f9930aa2a1625214628c0838481ec8468a71f96661"
     ],
     [
       "tests/action_policy_regression_test.py",
@@ -7063,6 +7123,50 @@
       "vuln",
       "werkzeug",
       "PYSEC-2026-4312"
+    ]
+  ],
+  "uv_audit_by_version": [
+    [
+      "vuln",
+      "numcodecs",
+      "0.13.1",
+      "GHSA-jqc8-qjfv-5m6r"
+    ],
+    [
+      "vuln",
+      "orjson",
+      "3.11.7",
+      "GHSA-8w9h-qcf8-jg86"
+    ],
+    [
+      "vuln",
+      "orjson",
+      "3.11.7",
+      "GHSA-x24x-6cph-g679"
+    ],
+    [
+      "vuln",
+      "orjson",
+      "3.11.7",
+      "GHSA-xx49-6mph-j9xm"
+    ],
+    [
+      "vuln",
+      "pillow",
+      "12.2.0",
+      "GHSA-rr9w-vmjp-9cg9"
+    ],
+    [
+      "vuln",
+      "transformers",
+      "4.57.6",
+      "GHSA-p9cj-vqc4-6qf6"
+    ],
+    [
+      "vuln",
+      "wcmatch",
+      "10.1",
+      "GHSA-5fhc-4v76-7q52"
     ]
   ]
 }

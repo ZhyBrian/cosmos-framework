@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Real Wan D1 autograd gate using training episode zero only."""
 import argparse
 import json

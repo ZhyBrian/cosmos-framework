@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Small CPU tests for the separate local backup inference contracts."""
 
 from __future__ import annotations

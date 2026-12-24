@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Render three frozen E1 history windows as audited six-panel MP4 comparisons.
 
 CPU only: consumes saved predictions, never imports a model or edits source arrays.

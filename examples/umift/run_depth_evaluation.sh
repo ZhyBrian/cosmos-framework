@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Evaluate the four frozen candidates for one completed B-continuation/D1 arm.
 set -euo pipefail
 

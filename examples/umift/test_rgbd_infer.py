@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Failure-critical contracts for E3 RGBD inference and physical metrics."""
 from types import SimpleNamespace
 

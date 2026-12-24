@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # EXTENSION: resume D1 at iter 1000 for 500 more updates; second cycle holds 0.1 multiplier constant.
 # UMIFT_DEPTH_AUX_WEIGHT must be supplied (same calibrated value as stage 2).
 

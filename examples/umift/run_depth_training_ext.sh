@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Resume one E3-Depth-Aux arm (b_continue or d1) in place for the registered
 # +500-update extension (iter 1001..1500, constant 0.1x LR second cycle).
 # Requires the stage-2 run to have finished at exactly iter_000001000.

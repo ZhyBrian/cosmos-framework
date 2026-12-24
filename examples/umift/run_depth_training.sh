@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Launch one independent E3@3000 continuation arm: b_continue or d1.
 set -euo pipefail
 

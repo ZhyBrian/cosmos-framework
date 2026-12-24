@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """B-continuation/D1 adapters for the frozen E3 RGBD long-rollout pipeline."""
 from __future__ import annotations
 

@@ -1,4 +1,5 @@
-#!/usr/bin/env python3
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """CPU-only contract tests for the differentiable Wan depth decode path."""
 
 import unittest

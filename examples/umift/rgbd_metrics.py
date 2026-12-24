@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Physical depth metrics for the clipped UMI-FT depth target; no GT-mask feedback."""
 from __future__ import annotations
 

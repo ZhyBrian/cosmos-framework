@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Four-rank probe for cold/warm reproducibility of the production UMI Edge VAE."""
 
 from __future__ import annotations

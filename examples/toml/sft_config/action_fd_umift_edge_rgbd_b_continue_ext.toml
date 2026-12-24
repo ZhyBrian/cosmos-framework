@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # EXTENSION: resume at iter 1000 for 500 more updates; second cycle holds the stage-terminal 0.1 multiplier constant.
 
 [job]

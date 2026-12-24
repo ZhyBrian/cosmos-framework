@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Sequential four-GPU E2-H training, checkpoint selection, rollout, and rendering runner.
 set -euo pipefail
 

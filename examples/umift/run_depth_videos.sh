@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # Render the nine frozen long RGBD comparison videos for one selected arm.
 set -euo pipefail
 

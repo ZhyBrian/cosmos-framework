@@ -413,6 +413,25 @@ class DocsAndImportsTests(unittest.TestCase):
 
 
 class UvAuditTests(unittest.TestCase):
+    def test_versioned_advisory_only_accepts_the_reviewed_package_version(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "baseline.json"
+            path.write_text(json.dumps({"uv_audit_by_version": [["vuln", "example", "1", "GHSA-A"]]}))
+            argv = ["check_uv_audit.py", "--baseline", str(path)]
+            for version, advisory, expected in [("1", "GHSA-A", 0), ("2", "GHSA-A", 1), ("1", "GHSA-B", 1)]:
+                finding = uv_audit.AuditFinding("vuln", "example", version, advisory)
+                with mock.patch.object(uv_audit, "run_uv_audit", return_value=[finding]), mock.patch.object(
+                    sys, "argv", argv
+                ):
+                    self.assertEqual(uv_audit.main(), expected)
+            reviewed = uv_audit.AuditFinding("vuln", "example", "1", "GHSA-A")
+            with mock.patch.object(uv_audit, "run_uv_audit", return_value=[reviewed]), mock.patch.object(
+                sys, "argv", argv + ["--no-baseline"]
+            ):
+                self.assertEqual(uv_audit.main(), 1)
+
     def test_root_audit_baseline_tracks_only_locked_packages(self) -> None:
         baseline = json.loads(uv_audit.DEFAULT_BASELINE.read_text(encoding="utf-8"))["uv_audit"]
         lock = tomllib.loads((uv_audit.ROOT / "uv.lock").read_text(encoding="utf-8"))

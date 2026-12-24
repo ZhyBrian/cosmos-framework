@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: OpenMDW-1.1
+
 # A40 E1-R only: run after main exit0; never modify or select training weights.
 set -euo pipefail
 cd /data/cosmos-framework

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: OpenMDW-1.1
+
 """Bind frozen E2-H suffix fixtures to E3-Dout and materialize canonical RGBD truth."""
 
 from __future__ import annotations
