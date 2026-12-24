@@ -21,6 +21,7 @@ from examples.umift.clinical_us.fd_runtime import (
     fixed_probe_fingerprint,
     fixed_probe_loss,
     fixed_probe_video,
+    probe_parameter_digest,
 )
 
 
@@ -85,6 +86,15 @@ class FDUpdateCheck(Callback):
             mean /= torch.distributed.get_world_size()
         return mean.item()
 
+    @staticmethod
+    def _parameter_digests(model):
+        local = probe_parameter_digest(model)
+        if not torch.distributed.is_initialized():
+            return [local]
+        values = [None] * torch.distributed.get_world_size()
+        torch.distributed.all_gather_object(values, local)
+        return values
+
     def on_train_start(self, model, iteration=0):
         if not self.enabled:
             return
@@ -113,6 +123,11 @@ class FDUpdateCheck(Callback):
         elif self.probe_state["settings"] != settings:
             raise RuntimeError("the resumed FD probe batch, rank topology or settings changed")
         elif self.probe_state.get("after_iteration") == iteration:
+            if "parameter_digests" in self.probe_state:
+                same_weights = self._parameter_digests(model) == self.probe_state["parameter_digests"]
+                self._emit({"fd_reload_parameters_equal": same_weights})
+                if not same_weights:
+                    raise RuntimeError("FD parameter shards changed after reload")
             reloaded = self._probe_loss(model)
             delta = abs(reloaded - self.probe_state["after"])
             self._emit({"fd_probe_reload": {"iteration": iteration, "loss": reloaded, "abs_delta": delta}})
@@ -140,7 +155,9 @@ class FDUpdateCheck(Callback):
         if not self.checked:
             raise RuntimeError("FD update check never observed a nonzero-learning-rate optimizer step")
         loss = self._probe_loss(model)
-        self.probe_state.update(after=loss, after_iteration=iteration)
+        self.probe_state.update(
+            after=loss, after_iteration=iteration, parameter_digests=self._parameter_digests(model),
+        )
         self._emit({"fd_probe_final": {"iteration": iteration, "before": self.probe_state["baseline"],
                                       "after": loss, "change": loss - self.probe_state["baseline"]}})
 

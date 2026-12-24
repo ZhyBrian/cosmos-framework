@@ -15,6 +15,7 @@ from examples.umift.clinical_us.fd_runtime import (
     fixed_probe_fingerprint,
     fixed_probe_loss,
     fixed_probe_video,
+    probe_parameter_digest,
 )
 
 
@@ -52,6 +53,7 @@ class _Executor:
 
     def training_step(self, batch, iteration):
         assert iteration == 0
+        assert not torch.backends.cudnn.benchmark and torch.backends.cudnn.deterministic
         self._update_train_stats(batch)
         assert self._optimizer_window_modality_input_presence is None
         assert self._optimizer_window_modality_target_presence is None
@@ -66,7 +68,9 @@ def test_probe_loss_replays_and_restores_live_batch_and_rng():
     signature = fixed_probe_fingerprint(batch)
     executor = _Executor()
     cpu_state, py_state, np_state = torch.get_rng_state(), random.getstate(), np.random.get_state()
-    expected = fixed_probe_loss(executor, batch, seed=81)
+    with torch.backends.cudnn.flags(benchmark=True, deterministic=False):
+        expected = fixed_probe_loss(executor, batch, seed=81)
+        assert torch.backends.cudnn.benchmark and not torch.backends.cudnn.deterministic
     assert fixed_probe_loss(executor, batch, seed=81) == expected
     assert fixed_probe_loss(executor, batch, seed=82) != expected
     assert torch.equal(cpu_state, torch.get_rng_state())
@@ -105,3 +109,15 @@ def test_prefix_probe_clears_cache_and_detects_leak():
     with pytest.raises(RuntimeError, match="history differs"):
         check_vae_prefix(model, video, atol=0.0)
     assert len(cache_resets) == 8
+
+
+def test_probe_parameter_digest_covers_frozen_and_bfloat16_shards():
+    model = torch.nn.Linear(3, 4, dtype=torch.bfloat16)
+    model.bias.requires_grad_(False)
+    original = probe_parameter_digest(model)
+    model.bias.add_(1)
+    changed = probe_parameter_digest(model)
+    assert original != changed
+    with torch.no_grad():
+        model.weight[0, 0] += 1
+    assert changed != probe_parameter_digest(model)

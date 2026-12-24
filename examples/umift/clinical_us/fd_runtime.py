@@ -274,6 +274,20 @@ def fixed_probe_fingerprint(batch: dict[str, Any]) -> str:
     return digest.hexdigest()
 
 
+def probe_parameter_digest(model) -> str:
+    """Hash local model shards only at the probe save and reload boundaries."""
+    from torch.distributed.tensor import DTensor
+
+    digest = hashlib.sha256()
+    for name, parameter in sorted(model.named_parameters()):
+        shard = parameter.to_local() if isinstance(parameter, DTensor) else parameter
+        digest.update(f"{name}/{shard.dtype}/{tuple(shard.shape)}:".encode())
+        raw = shard.detach().contiguous().reshape(-1).view(torch.uint8)
+        for part in raw.split(16 << 20):
+            digest.update(part.cpu().numpy())
+    return digest.hexdigest()
+
+
 @torch.no_grad()
 def fixed_probe_loss(executor, batch: dict[str, Any], *, seed: int) -> float:
     """Score the actual H5 objective with isolated training state and repeatable noise."""
@@ -290,7 +304,11 @@ def fixed_probe_loss(executor, batch: dict[str, Any], *, seed: int) -> float:
     probe._optimizer_window_modality_target_presence = None
     missing = object()
     old_poses = getattr(pipeline, "cape_pose_observations", missing)
-    with executor.sampling_scope(use_ema=False):
+    # A fresh process can otherwise tune a different convolution for the same frozen VAE.
+    with executor.sampling_scope(use_ema=False), torch.backends.cudnn.flags(
+        enabled=torch.backends.cudnn.enabled, benchmark=False, deterministic=True,
+        allow_tf32=torch.backends.cudnn.allow_tf32,
+    ):
         try:
             torch.random.default_generator.manual_seed(seed)
             if device.type == "cuda":
