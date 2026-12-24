@@ -415,6 +415,10 @@ def main() -> int:
         parser.error("Local VAE, SFT TOML and Edge snapshot are required.")
     _set_local_model_env(args, settings)
     with redirect_stdout(sys.stderr):
+        from cosmos_framework.inference.common.init import init_script
+
+        # Bind LOCAL_RANK and initialize the process group before materializing sharded weights.
+        init_script()
         if args.mode == "probe":
             report = probe(args, settings)
             passed = report["action_response_passed"] and report["reload_passed"]

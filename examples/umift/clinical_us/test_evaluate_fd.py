@@ -67,6 +67,13 @@ def _mock_cosmos(monkeypatch, *, perturb_reload=False):
     from types import SimpleNamespace
 
     calls, loads = [], []
+    initialized = []
+
+    def init_script():
+        assert not loads and not initialized
+        initialized.append(True)
+
+    monkeypatch.setitem(sys.modules, "cosmos_framework.inference.common.init", SimpleNamespace(init_script=init_script))
 
     class FakeCosmos:
         config = SimpleNamespace(rectified_flow_inference_config=SimpleNamespace(scheduler_type="unipc"))
@@ -94,6 +101,7 @@ def _mock_cosmos(monkeypatch, *, perturb_reload=False):
             return vision
 
     def load(toml, checkpoint):
+        assert initialized == [True]
         loads.append(checkpoint.name)
         tokenizer = SimpleNamespace(vlm_config=SimpleNamespace(tokenizer="mock"))
         offset = int(perturb_reload and len(loads) > 1)
