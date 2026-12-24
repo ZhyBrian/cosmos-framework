@@ -189,3 +189,28 @@ def test_split_and_case_rosters_fail_closed(tmp_path):
         runner._cases(cases, "short", "dev", set(windows), groups)
     with pytest.raises(ValueError, match="distinct"):
         runner._validate_seeds([4, 4, 4])
+
+
+def test_long_review_cli_keeps_selected_case_and_separates_seeds(tmp_path, monkeypatch, capsys):
+    from contextlib import contextmanager
+
+    from examples.umift.clinical_us import evaluation
+
+    recordings = {}
+
+    @contextmanager
+    def record(path, *, output_root):
+        assert output_root == tmp_path
+        blocks = []
+        yield blocks.append
+        recordings[path.name] = [i for block in blocks for i in block.frame_indices]
+
+    args, cases, _ = _fixture(tmp_path, "dev")
+    _mock_cosmos(monkeypatch)
+    monkeypatch.setattr(evaluation, "long_review", record)
+    monkeypatch.setattr(sys, "argv", _benchmark_args(args, cases, "long") + [
+        "--review-dir", str(tmp_path), "--review-case-index", "1",
+    ])
+    assert runner.main() == 0
+    assert json.loads(capsys.readouterr().out)["complete"]
+    assert recordings == {f"case-000001-seed-{seed}.mp4": list(range(37)) for seed in (41, 44, 47)}

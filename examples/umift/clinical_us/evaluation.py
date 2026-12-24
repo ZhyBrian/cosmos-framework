@@ -10,7 +10,9 @@ import subprocess
 import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 import numpy as np
@@ -292,7 +294,7 @@ def select_candidate(
     return {"best_candidates": sorted(name for name, mae in eligible.items() if mae == best), "candidates": results}
 
 
-def _review_frame(branches, time, index, font):
+def _review_frame(branches, time, index, font, *, rollout_index=None):
     height, width = branches["target"].shape[1:]
     banner, caption = 34, 28
     cell_width = max(width, 315)
@@ -301,8 +303,9 @@ def _review_frame(branches, time, index, font):
     out_height = (banner + 2 * (height + caption) + 1) // 2 * 2
     canvas = Image.new("RGB", (out_width, out_height), (8, 10, 13))
     draw = ImageDraw.Draw(canvas)
+    position = f"Future {index + 1:02d}/{FRAMES}" if rollout_index is None else f"Rollout +{rollout_index}"
     draw.text(
-        (8, 7), f"US-1 research review   |   Future {index + 1:02d}/{FRAMES}   |   t = +{time:.6f} s from current",
+        (8, 7), f"US-1 research review   |   {position}   |   t = +{time:.6f} s from current",
         font=font, fill=(235, 240, 246),
     )
     for i, (title, branch) in enumerate(PANELS):
@@ -317,15 +320,7 @@ def _review_frame(branches, time, index, font):
     return canvas
 
 
-def render_six_panel(
-    path, *, copy, base_correct, correct, static, mismatch, target, elapsed_s, output_root,
-) -> dict:
-    """Write an anonymous VFR MP4 under the caller-authorized private output root.
-
-    Frames use a microsecond track time base. Playback starts at the first future
-    frame, with original elapsed times burned in relative to the current frame.
-    A missing prediction is rendered as unavailable. Requires FFmpeg with libx264.
-    """
+def _review_path(path, output_root):
     root = Path(output_root).resolve(strict=True)
     destination = Path(path).resolve()
     if (
@@ -337,6 +332,65 @@ def render_six_panel(
     nas = (Path.home() / "nas").resolve()
     if destination.is_relative_to(nas) and not nas.is_mount():
         raise ValueError("The NAS output is not mounted.")
+    return destination
+
+
+@contextmanager
+def long_review(path, *, output_root):
+    """Encode one rollout block by block. Keep the current frame at zero and all true timestamps."""
+    import av
+
+    destination = _review_path(path, output_root)
+    font = ImageFont.load_default(size=16)
+    clock = Fraction(1, 1_000_000)
+    previous, count = -1, 0
+    with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+        staging = Path(folder) / "rollout.mp4"
+        with av.open(str(staging), "w", options={"movflags": "+faststart"}) as output:
+            stream = output.add_stream("libx264", rate=20)
+            stream.time_base = stream.codec_context.time_base = clock
+            stream.pix_fmt = "yuv420p"
+
+            def append(block):
+                nonlocal previous, count
+                for index, elapsed in enumerate(block.elapsed_s):
+                    pts = round(float(elapsed) * 1_000_000)
+                    if pts <= previous or (count == 0 and pts != 0):
+                        raise ValueError("Long review timestamps must start at zero and increase across blocks.")
+                    image = _review_frame(block.panels, elapsed, index, font, rollout_index=count)
+                    if count == 0:
+                        stream.width, stream.height = image.size
+                    frame = av.VideoFrame.from_image(image)
+                    frame.pts, frame.time_base = pts, clock
+                    for packet in stream.encode(frame):
+                        output.mux(packet)
+                    previous = pts
+                    count += 1
+
+            yield append
+            if not count:
+                raise ValueError("No long review frames were received.")
+            for packet in stream.encode():
+                output.mux(packet)
+        with destination.open("xb") as out:
+            try:
+                with staging.open("rb") as src:
+                    shutil.copyfileobj(src, out)
+            except OSError:
+                destination.unlink(missing_ok=True)
+                raise
+
+
+def render_six_panel(
+    path, *, copy, base_correct, correct, static, mismatch, target, elapsed_s, output_root,
+) -> dict:
+    """Write an anonymous VFR MP4 under the caller-authorized private output root.
+
+    Frames use a microsecond track time base. Playback starts at the first future
+    frame, with original elapsed times burned in relative to the current frame.
+    A missing prediction is rendered as unavailable. Requires FFmpeg with libx264.
+    """
+    destination = _review_path(path, output_root)
     target, elapsed, _ = _target(target, elapsed_s)
     branches = {"target": target}
     for name, image in zip(

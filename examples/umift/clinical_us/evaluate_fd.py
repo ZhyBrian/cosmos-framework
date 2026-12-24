@@ -17,7 +17,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Callable
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -284,26 +284,43 @@ def _reference_predictions(args, settings: Settings, run: Callable, cases):
         yield recall
 
 
-def _short_review(args, cases):
+@contextmanager
+def _review(args, cases):
     if args.review_dir is None:
         if args.review_case_index:
             raise ValueError("Explicit review case indices require a private review directory.")
-        return None
+        yield None
+        return
     indexes = args.review_case_index or []
     if not indexes or len(set(indexes)) != len(indexes) or any(not 0 <= i < len(cases) for i in indexes):
         raise ValueError("Choose unique, explicit zero-based case positions for review.")
     selected = {cases[i]: i for i in indexes}
     root = _output_directory(args.review_dir)
 
-    def sink(block):
-        from examples.umift.clinical_us.evaluation import render_six_panel
+    with ExitStack() as active:
+        append = None
 
-        if block.case in selected and _rank() == 0:
-            # Filenames reference only evaluation order, never source take or patient IDs.
-            name = f"case-{selected[block.case]:06d}-seed-{block.seed}.mp4"
-            render_six_panel(root / name, output_root=root, elapsed_s=block.elapsed_s, **block.panels)
+        def sink(block):
+            nonlocal append
+            from examples.umift.clinical_us.evaluation import long_review, render_six_panel
 
-    return sink
+            if _rank() != 0:
+                return
+            if block.index == 0:
+                active.close()
+                append = None
+            if block.case not in selected:
+                return
+            # Only the roster index and noise seed are used for filenames.
+            path = root / f"case-{selected[block.case]:06d}-seed-{block.seed}.mp4"
+            if args.mode == "short":
+                render_six_panel(path, output_root=root, elapsed_s=block.elapsed_s, **block.panels)
+                return
+            if block.index == 0:
+                append = active.enter_context(long_review(path, output_root=root))
+            append(block)
+
+        yield sink
 
 
 def benchmark(args, settings: Settings) -> dict:
@@ -327,18 +344,17 @@ def benchmark(args, settings: Settings) -> dict:
     if args.mode == "short":
         pool = suite.build_short_pool(source, donors, **common)
         run = partial(suite.evaluate_short, source, use_labels=args.use_labels)
-        video_sink = _short_review(args, cases)
     else:
         pool = suite.build_long_pool(source, donors, **common)
         run = partial(suite.evaluate_long, source, pad_dt_s=args.pad_dt_s)
-        video_sink = None
     run = partial(
         run, **common, donor_pool=pool, seeds=args.seeds,
         ring_px=args.ring_px, max_direction_cosine=args.max_direction_cosine,
     )
     with _reference_predictions(args, settings, run, cases) as reference:
         with _loaded_predictor(args.sft_toml, args.checkpoint, settings) as (predict, evidence):
-            results = list(run(cases, predictor=predict, base_predictor=reference, video_sink=video_sink))
+            with _review(args, cases) as video_sink:
+                results = list(run(cases, predictor=predict, base_predictor=reference, video_sink=video_sink))
             del predict
     if len(results) != len(cases) * len(args.seeds):
         raise RuntimeError("Benchmark did not return the expected case/seed pairs.")
@@ -396,10 +412,10 @@ def _parser() -> argparse.ArgumentParser:
         evaluation.add_argument("--confidence", required=True, type=float)
         evaluation.add_argument("--reference-checkpoint", type=Path, help="Optional zero-step comparison checkpoint.")
         evaluation.add_argument("--base-cache-root", type=Path, help="Authorized private root for temporary base predictions.")
+        evaluation.add_argument("--review-dir", type=Path, help="Explicitly authorized private directory for anonymous MP4s.")
+        evaluation.add_argument("--review-case-index", type=int, action="append")
         if mode == "short":
             evaluation.add_argument("--use-labels", action="store_true")
-            evaluation.add_argument("--review-dir", type=Path, help="Explicitly authorized private directory for anonymous MP4s.")
-            evaluation.add_argument("--review-case-index", type=int, action="append")
         else:
             evaluation.add_argument("--pad-dt-s", required=True, type=float)
     return parser

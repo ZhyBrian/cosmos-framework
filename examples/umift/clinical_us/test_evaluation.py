@@ -127,3 +127,28 @@ def test_six_panel_mp4_preserves_variable_time(tmp_path):
         evaluation.render_six_panel(path, **kwargs)
     with pytest.raises(ValueError, match="authorized"):
         evaluation.render_six_panel(tmp_path.parent / "outside.mp4", **kwargs)
+
+
+def test_long_review_preserves_anchor_irregular_pts_and_partial_tail(tmp_path):
+    from types import SimpleNamespace
+
+    av = pytest.importorskip("av")
+    timestamps = [0, 55_000, 112_500, 177_000]
+    path = tmp_path / "long.mp4"
+
+    def part(times):
+        target = np.full((len(times), 32, 32), 88, dtype=np.uint8)
+        return SimpleNamespace(elapsed_s=np.asarray(times) * 1e-6, panels={"target": target, "copy": target})
+
+    with evaluation.long_review(path, output_root=tmp_path) as append:
+        append(part(timestamps[:3]))
+        assert not path.exists()
+        append(part(timestamps[3:]))
+    with av.open(str(path)) as stream:
+        decoded = list(stream.decode(video=0))
+        assert [round(frame.pts * frame.time_base * 1_000_000) for frame in decoded] == timestamps
+    with pytest.raises(ValueError, match="increase"):
+        with evaluation.long_review(tmp_path / "invalid.mp4", output_root=tmp_path) as append:
+            append(part([0, 55_000]))
+            append(part([55_000]))
+    assert list(tmp_path.iterdir()) == [path]
