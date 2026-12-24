@@ -190,6 +190,19 @@ def _structure_runtime_configs(
     )
 
 
+class EdgeFDInference:
+    """Expose the UMI sampling API while keeping the pipeline's DCP keys unchanged."""
+
+    def __init__(self, wrapper: Any) -> None:
+        self.pipeline = wrapper.model
+        if wrapper.executor is None or wrapper.executor.pipeline is not self.pipeline:
+            raise ValueError("Edge forward dynamics requires the loaded pipeline's MoT executor")
+        self.generate_samples_from_batch = wrapper.executor.generate_samples_from_batch
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.pipeline, name)
+
+
 def load_edge_fd_model(
     sft_toml: Path, checkpoint: Path, *, independent_windows: bool = False
 ) -> tuple[Any, Any, dict[str, Any]]:
@@ -222,7 +235,7 @@ def load_edge_fd_model(
     wrapper.eval()
     evidence = strict_dcp_key_evidence(wrapper.model, checkpoint)
     evidence.update({"checkpoint": str(checkpoint.resolve()), "loader": "Cosmos3OmniModel.from_pretrained_dcp"})
-    return wrapper.model, resolved, evidence
+    return EdgeFDInference(wrapper), resolved, evidence
 
 
 def validate_checkpoint_path(checkpoint: Path) -> None:

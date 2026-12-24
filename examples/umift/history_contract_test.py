@@ -3,11 +3,11 @@ from __future__ import annotations
 import pytest
 import torch
 
-from cosmos_framework.data.generator.sequence_packing import (
+from cosmos_framework.data.sequence_packing.common.sequence import (
     SequencePlan,
     build_sequence_plans_from_data_batch,
 )
-from cosmos_framework.data.generator.sequence_packing.sequence import PackedSequenceBuilder
+from cosmos_framework.data.sequence_packing.common.sequence import PackedSequenceBuilder
 
 
 @pytest.mark.parametrize("history_frames", [1, 5, 9, 17])

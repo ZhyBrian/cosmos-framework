@@ -33,7 +33,7 @@ def _module_summary(module: Any) -> dict[str, Any]:
 def _normalized_fixed_video(zarr_path: Path, device: Any) -> Any:
     import torch
     from cosmos_framework.data.generator.action.datasets.umift_zarr_dataset import UMIFTZarrIterableDataset
-    from cosmos_framework.model.generator.vision_encoder import normalize_uint8_item
+    from cosmos_framework.data.generator.conditioning.sensor_encoder import normalize_uint8_item
 
     dataset = UMIFTZarrIterableDataset(
         str(zarr_path), split="train", stage="smoke", seed=42,

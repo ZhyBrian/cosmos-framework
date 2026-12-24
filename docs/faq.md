@@ -23,13 +23,10 @@ To add a new entry, append it under the most relevant section — or under [Misc
 
 ### Q: I get `ImportError: cannot import name '_functionalization' from 'torch._C'` inside an NGC container
 
-Clear the library path before running anything:
-
-```shell
-export LD_LIBRARY_PATH=''
-```
-
-This is needed because the NGC PyTorch container ships its own libraries that conflict with the venv-installed versions. See [setup.md#pytorch-import-issue](./setup.md#pytorch-import-issue).
+Inherited container libraries may conflict with the venv-installed versions.
+Remove conflicting entries, but preserve required CUDA compatibility libraries.
+Follow the conditional checks in [setup.md#pytorch-import-issue](./setup.md#pytorch-import-issue)
+instead of clearing `LD_LIBRARY_PATH` automatically.
 
 ### Q: `ModuleNotFoundError: No module named 'cosmos_framework'`
 
@@ -44,22 +41,27 @@ If already installed, try `--reinstall` to force a clean state.
 
 ### Q: Which CUDA version should I use?
 
-CUDA 13.0 is recommended. CUDA 12.8 is also supported. The major version must match between your system CUDA and the installed PyTorch wheels. Check with:
+CUDA 13.0 is recommended on a compatible driver. CUDA 12.8 is also supported.
+Check driver compatibility rather than requiring the displayed CUDA versions to
+match; see [CUDA Variants](./setup.md#cuda-variants).
 
 ```shell
-nvidia-smi                                    # system CUDA
+nvidia-smi                                    # driver version and CUDA capability
 python -c "import torch; print(torch.version.cuda)"  # PyTorch CUDA
 ```
 
 ### Q: I get a CUDA / NVIDIA driver mismatch error (e.g. `CUDA error: no kernel image is available for execution on the device`, `libcudart.so.* cannot open`, `The NVIDIA driver on your system is too old`)
 
-The installed PyTorch CUDA wheels do not match your system's NVIDIA driver. Check the driver's reported CUDA version with `nvidia-smi`, then delete `.venv/` and `uv sync` against the matching group (`cu130-train` if the driver supports CUDA 13.x; `cu128-train` if it supports CUDA 12.8):
+Check the [GPU and media runtime](./setup.md#verify-the-gpu-and-media-runtime)
+and identify the missing library or unsupported GPU architecture first. For an
+older driver without a supported CUDA 13 compatibility setup, use `cu128-train`.
+To change dependency groups, recreate the environment:
 
 ```shell
-nvidia-smi                                    # check the "CUDA Version" field (top right)
+nvidia-smi                                    # check the host driver and GPU model
 rm -rf .venv
 uv sync --all-extras --group=cu130-train --reinstall   # or --group=cu128-train
-source .venv/bin/activate && export LD_LIBRARY_PATH=
+source .venv/bin/activate
 ```
 
 Use the inference-only groups (`cu130` / `cu128`) instead if you don't need the training-only dependencies.
@@ -79,7 +81,7 @@ Control the download location with `HF_HOME` (default: `~/.cache/huggingface`). 
 Reinstall uv and the venv from scratch:
 
 ```shell
-curl -LsSf https://astral.sh/uv/install.sh | sh
+curl -LsSf https://astral.sh/uv/0.11.29/install.sh | sh
 uv python install --reinstall
 rm -rf .venv
 uv sync --all-extras --group=cu130 --reinstall
@@ -227,6 +229,8 @@ python -m cosmos_framework.inference.ray.serve --parallelism-preset=latency -o o
 
 Then submit requests via curl, the submit CLI, or the Gradio UI.
 
+The server has no authentication and listens on `127.0.0.1` by default. Don't expose it beyond the host without an authenticating proxy. The debug-replay fields `pickle_file` and `tensors_file` are CLI-only; the server rejects requests that set them.
+
 ### Q: How do I fix a torch.compile error during inference?
 
 Add a command-line argument `--no-use-torch-compile`
@@ -274,7 +278,7 @@ Knobs are in the recipe TOML under `[model]`, `[model.parallelism]`, and `[datal
    - `mode = "full"` — checkpoint every transformer block (largest memory savings, trades extra recompute for memory).
    - `mode = "selective"` — per-op SAC, MoT only (smaller savings, smaller overhead). Falls back to no checkpointing on the VLM path.
 
-3. **Raise `[model.parallelism].data_parallel_shard_degree`** to shard weights/optimizer state across more ranks via FSDP. Runtime invariant (from `cosmos_framework/utils/generator/parallelism.py:50-52`): `data_parallel_replicate_degree × data_parallel_shard_degree == WORLD_SIZE` always holds — `context_parallel_shard_degree` and `cfg_parallel_shard_degree` are *overlay* axes that share dp rank slots, not separate mesh dims. Use `-1` to let `data_parallel_shard_degree` auto-fill from `torchrun` world size.
+3. **Raise `[model.parallelism].data_parallel_shard_degree`** to shard weights/optimizer state across more ranks via FSDP. Runtime invariant (from `cosmos_framework/parallelism/mesh.py`): `data_parallel_replicate_degree × data_parallel_shard_degree == WORLD_SIZE` always holds — `context_parallel_shard_degree` and `cfg_parallel_shard_degree` are *overlay* axes that share dp rank slots, not separate mesh dims. Use `-1` to let `data_parallel_shard_degree` auto-fill from `torchrun` world size.
 
 4. **Raise `[model.parallelism].context_parallel_shard_degree`** to split the sequence dimension across ranks. Helpful when activations (not weights) drive the OOM — long videos, high resolution.
 
@@ -302,7 +306,11 @@ python -m cosmos_framework.scripts.upsample_prompts -i "inputs/omni/*.json" -o o
 
 ### Batch inference resume
 
-The inference script automatically skips samples whose output files already exist. If a run is interrupted, re-run the same command to resume.
+Use unique sample names. Repeating a file-based inference command regenerates outputs by default.
+
+To continue an interrupted run, add `--resume` and use the same output directory. In Python, pass `resume=True` to `run_inference` or `Inferencer.run`. The runner reuses a successful result only if its receipt matches the request and model and all listed files are present and nonempty. It retries failed samples and regenerates missing outputs. Benchmarks and profiling runs never skip work by reusing a result.
+
+If you change inputs or settings, or an older `sample_outputs.json` lacks `resume_key`, rerun without `--resume` to regenerate the results. Use a fresh output directory to keep earlier results or to download new content from an unchanged input URL.
 
 ### Generate all modalities at once
 

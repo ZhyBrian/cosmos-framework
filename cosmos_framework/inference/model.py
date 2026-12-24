@@ -43,20 +43,21 @@ from cosmos_framework.inference.common.public_model_config import (
     model_config_uses_public_aliases,
     restore_model_config_from_public_model_config,
 )
-from cosmos_framework.utils import misc
+from cosmos_framework.runtime.launch import process as misc
 from cosmos_framework.utils.flags import SMOKE
-from cosmos_framework.utils.generator.quantization import (
+from cosmos_framework.runtime.transforms.quantization import (
     apply_modelopt_fp8_checkpoint_inplace,
+    apply_quantization_inplace,
     is_modelopt_fp8_checkpoint,
     plan_modelopt_fp8_targets,
 )
 
 if TYPE_CHECKING:
-    from cosmos_framework.model.generator.omni_mot_model import OmniMoTModel
+    from cosmos_framework.trainer.pipelines.mot.pipeline import MoTPipeline as OmniMoTModel
 
 
 # Resolve to the release-tree root so relative-path checkpoint config entries
-# (e.g. `cosmos_framework/model/generator/vlm/qwen3_vl/configs/Qwen3-VL-8B-Instruct.json`) load
+# (e.g. `cosmos_framework/model/reasoner/qwen3_vl/configs/Qwen3-VL-8B-Instruct.json`) load
 # correctly under contextlib.chdir(_ROOT_DIR) in __init__. In the original
 # cosmos3 release the cosmos3 package lives at the tree root, so parents[1] is
 # the release root. In the cosmos_training release the package lives at
@@ -67,6 +68,16 @@ try:
     _ROOT_DIR = Path(__file__).parents[2].absolute()
 except ImportError:
     _ROOT_DIR = Path(__file__).parents[1].absolute()
+
+
+def _configure_inference_cudnn(*, deterministic: bool = False) -> None:
+    """Configure cuDNN determinism and autotuning flags for inference.
+
+    Configure these flags before constructing the model, since direct model
+    loading does not run the trainer setup.
+    """
+    torch.backends.cudnn.deterministic = deterministic
+    torch.backends.cudnn.benchmark = not deterministic
 
 
 _DIFFUSERS_ROOT_INDEX = "model.safetensors.index.json"
@@ -83,6 +94,8 @@ _DIFFUSERS_KEY_MAPPING_RES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^action_proj_out\."), "llm2action."),
     (re.compile(r"^audio_proj_in\."), "sound2llm."),
     (re.compile(r"^audio_proj_out\."), "llm2sound."),
+    (re.compile(r"^lidar_proj_in\."), "lidar2llm."),
+    (re.compile(r"^lidar_proj_out\."), "llm2lidar."),
     (re.compile(r"^audio_modality_embed$"), "sound_modality_embed"),
     (re.compile(r"^proj_in\."), "vae2llm."),
     (re.compile(r"^proj_out\."), "llm2vae."),
@@ -128,9 +141,12 @@ _DIFFUSERS_NET_KEY_PREFIXES: tuple[str, ...] = (
     "action_pos_embed.",
     "language_model.",
     "latent_pos_embed.",
+    "lidar2llm.",
     "llm2action.",
+    "llm2lidar.",
     "llm2sound.",
     "llm2vae.",
+    "rig_view_embed.",
     "sound2llm.",
     "time_embedder.",
     "vae2llm.",
@@ -497,9 +513,13 @@ class _DiffusersLoadPlanner(dcp.DefaultLoadPlanner):
         # optional generative-modality projection heads (action, sound). They
         # are unused for those tasks, so tolerate their absence the same way
         # vision weights are tolerated when the checkpoint provides none of them.
+        # LiDAR has no modality embedding of its own -- unlike action and sound, the network
+        # defines only the two projections -- so the pair alone decides whether the checkpoint
+        # carries the stream.
         for modality_prefixes in (
             ("action2llm.", "llm2action.", "action_modality_embed"),
             ("sound2llm.", "llm2sound.", "sound_modality_embed"),
+            ("lidar2llm.", "llm2lidar."),
         ):
             if not any(key.startswith(modality_prefixes) for key in loaded_keys):
                 missing_keys = {key for key in missing_keys if not key.startswith(modality_prefixes)}
@@ -632,7 +652,7 @@ class Cosmos3OmniConfig(transformers.PretrainedConfig):
 class Cosmos3OmniModel(transformers.PreTrainedModel):
     config_class = Cosmos3OmniConfig  # type: ignore
 
-    def __init__(self, config: Cosmos3OmniConfig, *args, **kwargs):
+    def __init__(self, config: Cosmos3OmniConfig, *args, training_recipe: bool = False, **kwargs):
         super().__init__(config, *args, **kwargs)
 
         self.before_load_model()
@@ -641,13 +661,9 @@ class Cosmos3OmniModel(transformers.PreTrainedModel):
         # Disable training-only features
         model_dict.config.ema.enabled = False
         model_dict.config.activation_checkpointing.mode = "none"
-        # Training's `dp_enabled` is unconditionally True so the FSDP2 wrap can install
-        # the mixed-precision policy, and that wrap builds a device mesh, which needs an
-        # initialized process group. This wrapper is only ever built for inference and
-        # export -- including single-process runs with no torchrun rendezvous (the
-        # checkpoint conversion scripts) -- so it must not inherit that from a training
-        # config it was handed.
-        model_dict.config.parallelism.enable_inference_mode = True
+        # Public inference and conversion can run without a process group. The
+        # integration training demos initialize one before constructing their recipe.
+        model_dict.config.parallelism.enable_inference_mode = not training_recipe
         if SMOKE:
             # Minimize model size for smoke test
             vlm_dict = model_dict.config.vlm_config.model_instance
@@ -656,8 +672,39 @@ class Cosmos3OmniModel(transformers.PreTrainedModel):
                 vlm_dict.config.text_config_overrides = {"num_hidden_layers": 2, "num_window_layers": 2}
 
         # The model loads some files by relative path 'cosmos3/...'
+        from cosmos_framework.trainer.pipelines.mot.config import MoTExecutorConfig
+        from cosmos_framework.trainer.pipelines.mot.executor import MoTPipelineExecutor
+        from cosmos_framework.trainer.pipelines.mot.pipeline import MoTPipeline
+
+        target = model_dict._target_
+        target = hydra.utils.get_class(target) if isinstance(target, str) else target
+        self.executor = None
         with contextlib.chdir(_ROOT_DIR):
-            self.model: "OmniMoTModel" = hydra.utils.instantiate(model_dict)
+            if isinstance(target, type) and issubclass(target, MoTPipeline):
+                # Released Transfer-Auto snapshots predate the routed-expert option.
+                # Restore its current default only in the runtime copy.
+                if "moe" not in model_dict.config:
+                    from cosmos_framework.configs.base.defaults.moe import MoEConfig
+
+                    with omegaconf.open_dict(model_dict.config):
+                        model_dict.config.moe = omegaconf.OmegaConf.structured(MoEConfig())
+                # Historical HF recipes stored execution and network settings in model.config.
+                execution = omegaconf.OmegaConf.structured(MoTExecutorConfig(), flags={"allow_objects": True})
+                for key in execution:
+                    if key not in model_dict.config:
+                        continue
+                    saved = model_dict.config[key]
+                    default = execution[key]
+                    if isinstance(default, omegaconf.DictConfig) and isinstance(saved, omegaconf.DictConfig):
+                        # Old training snapshots also carry retired scheduler settings.
+                        saved = omegaconf.OmegaConf.masked_copy(saved, list(default))
+                        execution[key] = omegaconf.OmegaConf.merge(default, saved)
+                    else:
+                        execution[key] = saved
+                self.model = hydra.utils.instantiate(model_dict, executor_config=execution)
+                self.executor = MoTPipelineExecutor(self.model, omegaconf.OmegaConf.to_object(execution))
+            else:
+                self.model = hydra.utils.instantiate(model_dict)
         self.after_load_model(self.model)
 
     @classmethod
@@ -668,7 +715,11 @@ class Cosmos3OmniModel(transformers.PreTrainedModel):
         parallelism_config: ParallelismConfig | None = None,
         compile_config: CompileConfig | None = None,
         quantization_config: QuantizationConfig | None = None,
+        cudnn_deterministic: bool = False,
     ):
+        from cosmos_framework.inference.bimanual import load_bimanual_action_contract
+
+        action_contract = load_bimanual_action_contract(checkpoint_path)
         if config is None:
             config = Cosmos3OmniConfig.from_pretrained(checkpoint_path)
         if parallelism_config is None:
@@ -690,6 +741,8 @@ class Cosmos3OmniModel(transformers.PreTrainedModel):
             raise ValueError(
                 "A ModelOpt FP8 checkpoint is already quantized; do not also request runtime quantization."
             )
+        if quantization_config.method is not None and parallelism_config.data_parallel_shard_degree > 1:
+            raise ValueError("Quantization is not supported for DP sharded models.")
         if modelopt_checkpoint and not _is_diffusers_checkpoint(checkpoint_path):
             raise ValueError(f"ModelOpt FP8 loading requires a diffusers-format checkpoint layout: {checkpoint_path}")
         _validate_mixed_precision_load(
@@ -709,7 +762,23 @@ class Cosmos3OmniModel(transformers.PreTrainedModel):
                 weight_map=_diffusers_weight_map(checkpoint_path),
             )
 
+        # Published Diffusers bundles include the LiDAR VAE, while config.json
+        # can retain its training-time object-store path and credential name.
+        # Bind the runtime config to this snapshot before tokenizer construction.
+        lidar_tokenizer = config.model.get("config", {}).get("lidar_tokenizer")
+        bundled_lidar_vae = checkpoint_path / "lidar_vae" / "diffusion_pytorch_model.safetensors"
+        if lidar_tokenizer is not None and bundled_lidar_vae.is_file():
+            # HF snapshots symlink to extensionless blobs; preserve the filename
+            # so the artifact loader selects the safetensors reader.
+            lidar_tokenizer["vae_path"] = str(bundled_lidar_vae.absolute())
+            lidar_tokenizer["bucket_name"] = ""
+            lidar_tokenizer["object_store_credential_path_pretrained"] = None
+
+        _configure_inference_cudnn(deterministic=cudnn_deterministic)
         model = cls(config)
+        model.model._bimanual_action_contract = action_contract
+        # Sample argument validation reads the config, not the loaded model.
+        setattr(model.model.config, "_bimanual_action_contract", action_contract)
         # Thread the local checkpoint dir to the reasoner LM (consumed by Edge's
         # lazy ``_ensure_vision_tower``): checkpoints that bundle a
         # ``vision_encoder/`` next to the weights then load it without any hub
@@ -757,13 +826,21 @@ class Cosmos3OmniModel(transformers.PreTrainedModel):
                         )
 
                         install_mixed_precision_runtime(model.model.net, quantization_config)
-                    return model
-                state_dict = get_model_state_dict(model)
-                _raise_on_missing_vision_keys(checkpoint_path, state_dict)
-                storage_reader = _MmapSafeHuggingFaceStorageReader(str(checkpoint_path))
+                    state_dict = None
+                else:
+                    state_dict = get_model_state_dict(model)
+                    _raise_on_missing_vision_keys(checkpoint_path, state_dict)
+                    storage_reader = _MmapSafeHuggingFaceStorageReader(str(checkpoint_path))
             case _:
                 assert_never(checkpoint_type)
-        dcp.load(state_dict=state_dict, storage_reader=storage_reader)
+        if state_dict is not None:
+            dcp.load(state_dict=state_dict, storage_reader=storage_reader)
+            # Drop the references to the original weights so quantization can free them.
+            state_dict = None
+        if quantization_config.method is not None:
+            # Runtime quantization rewrites the plain-tensor weights in place,
+            # so it must run after every checkpoint-load path has finished.
+            apply_quantization_inplace(model.model, quantization_config)
         return model
 
     @classmethod

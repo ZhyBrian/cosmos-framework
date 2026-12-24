@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: OpenMDW-1.1
 
 """
-Imaginaire4 Attention Subpackage:
+the internal repository Attention Subpackage:
 Unified implementation for all Attention implementations.
 
 Varlen utilities
@@ -11,7 +11,9 @@ Varlen utilities
 import torch
 from torch import Tensor
 
-from cosmos_framework.model.attention.utils import is_torch_compiling
+from cosmos_framework.model.attention.support import is_torch_compiling
+
+NATTEN_FIXED_MULTI_DIM_FALLBACK_KEY = "_imaginaire_natten_fixed_multi_dim_fallback"
 
 
 def generate_varlen_parameters(
@@ -23,7 +25,7 @@ def generate_varlen_parameters(
 ) -> (
     tuple[None, None, int, int] | tuple[Tensor, Tensor, int, int]
 ):  # (cumseqlen_Q[B+1], cumseqlen_KV[B+1], max_seqlen_Q, max_seqlen_KV)
-    # NOTE: max_seqlen_{Q,KV} require a device-host sync, since they're expected to be ints (with
+
     # which we launch the varlen kernel) and not device tensors.
     # .item() introduces control flow and breaks the graph.
     # It is also inefficient to repeat this per-op, and mostly there for convenience.
@@ -97,7 +99,7 @@ def generate_varlen_parameters(
     if max_seqlen_Q < 0 or max_seqlen_KV < 0:
         raise ValueError(f"max_seqlen_Q and max_seqlen_KV cannot be negative, got {max_seqlen_Q=}, {max_seqlen_KV=}.")
 
-    # NOTE: max_seqlen_Q == max_seqlen_KV == 0 is a valid case (skip kernel / empty batch).
+
     # This feature may require support in the backends themselves; see NATTEN PR:
     # https://github.com/SHI-Labs/NATTEN/pull/327
     if (max_seqlen_Q == 0) != (max_seqlen_KV == 0):
@@ -106,7 +108,7 @@ def generate_varlen_parameters(
             f"but computed {max_seqlen_Q=}, {max_seqlen_KV=} from provided seqlens."
         )
 
-    # NOTE: we have to prepend with 0 manually :(
+
     z = torch.tensor([0], dtype=torch.int32, device=seqlens_Q.device)  # [1]
     cumulative_seqlen_Q = torch.cat([z, seqlens_Q.cumsum(0).to(torch.int32)], dim=0)  # [B+1]
     cumulative_seqlen_KV = torch.cat([z, seqlens_KV.cumsum(0).to(torch.int32)], dim=0)  # [B+1]
@@ -171,16 +173,42 @@ def generate_multi_dim_varlen_parameters(
     """
     # For now, NATTEN is the only backend that supports varlen multi-dimensional attention
 
-    from cosmos_framework.model.attention.natten import NATTEN_VARLEN_MULTI_DIM_VERSION, natten_supported, natten_version_satisfies
+    from cosmos_framework.model.attention.natten import (
+        NATTEN_VARLEN_MULTI_DIM_VERSION,
+        natten_supported,
+        natten_version_satisfies,
+    )
 
     if not natten_supported():
         raise RuntimeError("generate_multi_dim_varlen_parameters requires NATTEN.")
 
     if not natten_version_satisfies(NATTEN_VARLEN_MULTI_DIM_VERSION):
-        raise RuntimeError(
-            f"generate_multi_dim_varlen_parameters requires NATTEN >= {NATTEN_VARLEN_MULTI_DIM_VERSION}. "
-            "Please upgrade NATTEN to use varlen/varsized attention features."
-        )
+        if requires_grad:
+            raise RuntimeError(
+                f"generate_multi_dim_varlen_parameters requires NATTEN >= {NATTEN_VARLEN_MULTI_DIM_VERSION} "
+                "when gradients are enabled. Please upgrade NATTEN to use varlen/varsized attention features."
+            )
+        num_layouts = len(token_layout_list)
+        for parameter_name, parameter_list in (
+            ("window_size_list", window_size_list),
+            ("stride_list", stride_list),
+            ("dilation_list", dilation_list),
+        ):
+            if parameter_list is not None and len(parameter_list) != num_layouts:
+                raise ValueError(
+                    f"{parameter_name} must have one entry per token layout; got "
+                    f"{len(parameter_list)} entries for {num_layouts} layouts."
+                )
+        return {
+            NATTEN_FIXED_MULTI_DIM_FALLBACK_KEY: True,
+            "token_layout_list": tuple(tuple(layout) for layout in token_layout_list),
+            "window_size_list": None
+            if window_size_list is None
+            else tuple(tuple(window_size) for window_size in window_size_list),
+            "stride_list": None if stride_list is None else tuple(tuple(stride) for stride in stride_list),
+            "dilation_list": None if dilation_list is None else tuple(tuple(dilation) for dilation in dilation_list),
+            "is_causal": is_causal,
+        }
 
     from natten.varlen import configure_varlen
 

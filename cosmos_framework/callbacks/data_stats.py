@@ -3,14 +3,21 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import torch
 import torch.distributed as dist
 import torch.utils.data
-import wandb
 
-from cosmos_framework.model._base import ImaginaireModel
-from cosmos_framework.utils import distributed
-from cosmos_framework.utils.callback import Callback
+try:
+    import wandb
+except ImportError:
+    wandb = None  # type: ignore[assignment]
+
+if TYPE_CHECKING:
+    from cosmos_framework.trainer.pipelines.base import PipelineBase
+from cosmos_framework.callbacks.base import Callback
+from cosmos_framework.parallelism import context as distributed
 
 
 class DataStatsCallback(Callback):
@@ -40,7 +47,7 @@ class DataStatsCallback(Callback):
 
     def on_training_step_end(
         self,
-        model: ImaginaireModel,
+        model: PipelineBase,
         data_batch: dict[str, torch.Tensor],
         output_batch: dict[str, torch.Tensor],
         loss: torch.Tensor,
@@ -51,6 +58,7 @@ class DataStatsCallback(Callback):
 
         # Handle case where dataset_name gets batched into a list
         if isinstance(dataset_name, list):
+
             assert len(dataset_name) == 1, "dataset_name should be a list of 1"
             dataset_name = dataset_name[0]
 

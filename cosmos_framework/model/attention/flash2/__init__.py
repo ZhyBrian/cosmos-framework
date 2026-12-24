@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: OpenMDW-1.1
 
 """
-Imaginaire4 Attention Subpackage:
+the internal repository Attention Subpackage:
 Unified implementation for all Attention implementations.
 
 Flash Attention v2 (flash2) Backend
@@ -10,8 +10,8 @@ Flash Attention v2 (flash2) Backend
 
 import torch
 
-from cosmos_framework.model.attention.utils.safe_ops import log
-from cosmos_framework.model.attention.utils.version import version_in_range
+from cosmos_framework.model.attention.support.safe_ops import log
+from cosmos_framework.model.attention.support.version import version_in_range
 
 # We lock to safe releases of Flash 2
 # We will have a separate backend identifier for 2025 releases with CuTeDSL
@@ -45,9 +45,14 @@ def flash2_supported() -> bool:
 
     flash2_version_str = None
     if not hasattr(flash_attn, "__version__"):
-        from importlib.metadata import version
+        from importlib.metadata import PackageNotFoundError, version
 
-        flash2_version_str = version("flash_attn")
+        try:
+            flash2_version_str = version("flash_attn")
+        except PackageNotFoundError:
+            # FlashAttention 4 also provides this namespace, without the FA2 distribution.
+            log.debug("Flash Attention v2 is not supported because its distribution was not found.")
+            return False
     else:
         flash2_version_str = flash_attn.__version__
 

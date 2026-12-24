@@ -10,43 +10,44 @@ subprocess and parsing the Tensor Core activity (mmaact) and processor clock
     OFU = mmaact * (pclk / max_pclk)
 
 where ``max_pclk`` is the max boost clock for the detected hardware (e.g.
-1980 MHz for H100, 2062 MHz for GB200).  The result is in the 0-100 range.
+1980 MHz for H100, 2062 MHz for GB200, 2070 MHz for GB300).  The result is in the 0-100 range.
 """
 
 from __future__ import annotations
 
 import subprocess
 import threading
+import time
 from collections import defaultdict
-from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import torch
-import wandb
 
-from cosmos_framework.model.attention.utils import is_blackwell_dc
+try:
+    import wandb
+except ImportError:
+    wandb = None  # type: ignore[assignment]
+
 from cosmos_framework.callbacks.every_n import EveryN
-from cosmos_framework.model._base import ImaginaireModel
-from cosmos_framework.trainer import ImaginaireTrainer
-from cosmos_framework.utils import log
-from cosmos_framework.utils.distributed import is_rank0, rank0_only
+from cosmos_framework.runtime.profiling.device_capability import get_arch_tag
+from cosmos_framework.runtime.profiling.ofu_counters import (
+    DMON_COLUMNS,
+    dmon_command,
+    hardware_target,
+    ofu_percent,
+    parse_dmon_header,
+    parse_dmon_row,
+    plausible_dmon_row,
+)
+from cosmos_framework.trainer.pipelines.base import PipelineBase
 
+if TYPE_CHECKING:
+    from cosmos_framework.trainer.trainer import Trainer
+from cosmos_framework.parallelism.context import is_rank0, rank0_only
+from cosmos_framework.runtime.logging import log
 
-@dataclass
-class HardwareTarget:
-    """Hardware-specific constants for OFU normalisation.
-
-    Attributes:
-        name: Human-readable name (used as W&B tag, e.g. "H100").
-        max_pclk_mhz: Max boost SM clock in MHz used to normalise OFU.
-    """
-
-    name: str
-    max_pclk_mhz: float
-
-
-# Pre-defined hardware targets
-H100 = HardwareTarget(name="H100", max_pclk_mhz=1980.0)
-GB200 = HardwareTarget(name="GB200", max_pclk_mhz=2062.0)
+# dmon reports every 5 s; this long without a valid row (12 reports) means the reader is not getting samples.
+_STALE_SAMPLES_SECONDS = 60.0
 
 
 class OFUCallback(EveryN):
@@ -54,13 +55,18 @@ class OFUCallback(EveryN):
 
     OFU = mmaact * (pclk / max_pclk), where mmaact is the MMA activity
     percentage and pclk is the current processor clock from ``nvidia-smi dmon``.
-    ``max_pclk`` is determined from the detected hardware (H100 or GB200).
+    ``max_pclk`` is determined from the detected hardware (H100, GB200 or GB300).
     The result is in the 0-100 range.
 
     The callback launches ``nvidia-smi dmon`` as a background subprocess on
     ``on_train_start`` and a daemon thread continuously reads its output.
     At every logging interval, accumulated samples are consumed, averaged per GPU
-    and overall, and logged to W&B under ``ofu/{hardware_name}``.
+    and overall, and logged to W&B under ``ofu/{hardware_name}``. dmon samples every
+    5 s, so an interval shorter than that may have no new sample: it logs nothing,
+    and its samples are reported with the next interval that has one. Rows with an
+    impossible value (mmaact outside 0-100, or a non-positive pclk) are dropped: a
+    single corrupt GPM reading would otherwise dominate the interval's mean. Dropped
+    rows are counted in ``ofu/rejected_samples``.
 
     Args:
         hit_thres: Number of warm-up training iterations to skip before logging.
@@ -68,12 +74,12 @@ class OFUCallback(EveryN):
 
     def __init__(
         self,
-        *args,
+        *args: Any,
         hit_thres: int = 5,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
-        self.hardware_target = GB200 if is_blackwell_dc() else H100
+        self.hardware_target = hardware_target(get_arch_tag())
         self.hit_thres = hit_thres
 
         # Subprocess state
@@ -84,6 +90,11 @@ class OFUCallback(EveryN):
         # Buffered samples protected by a lock: list of (gpu_idx, mmaact, pclk)
         self._lock = threading.Lock()
         self._samples: list[tuple[int, float, float]] = []
+        # Rows dropped for an impossible value since the last logged interval (also protected by the lock)
+        self._rejected: int = 0
+        # time.monotonic() of the last valid row (or of the launch), and whether the current stall was reported
+        self._last_sample_time: float = time.monotonic()
+        self._stall_reported: bool = False
 
         # Column indices parsed from the header (set by _reader_loop)
         self._col_gpu: int | None = None
@@ -106,20 +117,15 @@ class OFUCallback(EveryN):
         by the presence of ``gpu``) lacks a required column.  Silently ignores
         the units line (``# Idx  W  C ...``) which does not contain ``gpu``.
         """
-        cols = line.lstrip("#").strip().split()
-        col_map = {name.lower(): idx for idx, name in enumerate(cols)}
-        gpu_idx = col_map.get("gpu")
-        mmaact_idx = col_map.get("mmaact")
-        pclk_idx = col_map.get("pclk")
-        if gpu_idx is not None and mmaact_idx is not None and pclk_idx is not None:
+        found = parse_dmon_header(line)
+        if len(found) == len(DMON_COLUMNS):
             if self._col_mmaact is None:
-                log.info(f"OFUCallback: found mmaact at column {mmaact_idx}, pclk at column {pclk_idx}")
-            self._col_gpu = gpu_idx
-            self._col_mmaact = mmaact_idx
-            self._col_pclk = pclk_idx
+                log.info(f"OFUCallback: found mmaact at column {found['mmaact']}, pclk at column {found['pclk']}")
+            self._col_gpu, self._col_mmaact, self._col_pclk = (found[name] for name in DMON_COLUMNS)
             return True
-        if gpu_idx is not None:
-            missing = [name for name, idx in [("mmaact", mmaact_idx), ("pclk", pclk_idx)] if idx is None]
+        if "gpu" in found:
+            missing = [name for name in DMON_COLUMNS if name not in found]
+            cols = line.lstrip("#").strip().split()
             log.warning(
                 f"OFUCallback: column(s) {missing} not found in nvidia-smi dmon header: {cols}. "
                 "OFU metrics will not be available."
@@ -147,29 +153,39 @@ class OFUCallback(EveryN):
             if self._col_gpu is None or self._col_mmaact is None or self._col_pclk is None:
                 continue
 
-            parts = line.split()
-            try:
-                gpu_idx = int(parts[self._col_gpu])
-                mmaact = float(parts[self._col_mmaact])
-                pclk = float(parts[self._col_pclk])
-            except (ValueError, IndexError):
+            row = parse_dmon_row(line, (self._col_gpu, self._col_mmaact, self._col_pclk))
+            if row is None:
+                continue
+            gpu_idx, mmaact, pclk = row
+
+            if not plausible_dmon_row(mmaact, pclk):
+                with self._lock:
+                    self._rejected += 1
+                    first_in_interval = self._rejected == 1
+                if first_in_interval:
+                    log.warning(
+                        f"OFUCallback: dropping nvidia-smi dmon row with an impossible value (mmaact {mmaact}, expected "
+                        f"0-100; pclk {pclk} MHz, expected > 0): {line!r}. Further drops in this interval are only "
+                        "counted in ofu/rejected_samples."
+                    )
                 continue
 
             with self._lock:
                 self._samples.append((gpu_idx, mmaact, pclk))
+                self._last_sample_time = time.monotonic()
 
     # ------------------------------------------------------------------ #
     # Lifecycle hooks
     # ------------------------------------------------------------------ #
 
-    def on_train_start(self, model: ImaginaireModel, iteration: int = 0) -> None:
+    def on_train_start(self, model: PipelineBase, iteration: int = 0) -> None:
         if not is_rank0():
             return
 
         try:
             # --gpm-metrics 5 means that we access Tensor Activity under mmaact column.
             # -d 5 means that we sample the data every 5 seconds.
-            cmd = ["nvidia-smi", "dmon", "--gpm-metrics", "5", "-d", "5"]
+            cmd = dmon_command(5)
             self._process = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -177,6 +193,7 @@ class OFUCallback(EveryN):
                 text=True,
                 bufsize=1,  # line-buffered
             )
+            self._last_sample_time = time.monotonic()
             self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True)
             self._reader_thread.start()
             log.info(f"OFUCallback: launched nvidia-smi dmon --gpm-metrics 5")
@@ -185,7 +202,7 @@ class OFUCallback(EveryN):
         except Exception as e:
             log.warning(f"OFUCallback: failed to launch nvidia-smi dmon: {e}")
 
-    def on_train_end(self, model: ImaginaireModel, iteration: int = 0) -> None:
+    def on_train_end(self, model: PipelineBase, iteration: int = 0) -> None:
         if not is_rank0():
             return
         self._stop_event.set()
@@ -208,7 +225,7 @@ class OFUCallback(EveryN):
 
     def on_training_step_end(
         self,
-        model: ImaginaireModel,
+        model: PipelineBase,
         data_batch: dict[str, torch.Tensor],
         output_batch: dict[str, torch.Tensor],
         loss: torch.Tensor,
@@ -222,6 +239,7 @@ class OFUCallback(EveryN):
                 # Discard samples collected during warm-up (compilation, allocation, etc.)
                 with self._lock:
                     self._samples.clear()
+                    self._rejected = 0
             return
         # Delegate to EveryN for the periodic reporting logic
         super().on_training_step_end(model, data_batch, output_batch, loss, iteration)
@@ -233,8 +251,8 @@ class OFUCallback(EveryN):
     @rank0_only
     def every_n_impl(
         self,
-        trainer: ImaginaireTrainer,
-        model: ImaginaireModel,
+        trainer: Trainer,
+        model: PipelineBase,
         data_batch: dict[str, torch.Tensor],
         output_batch: dict[str, torch.Tensor],
         loss: torch.Tensor,
@@ -247,13 +265,29 @@ class OFUCallback(EveryN):
         with self._lock:
             samples = list(self._samples)
             self._samples.clear()
+            since_last_sample = time.monotonic() - self._last_sample_time
+            # An interval without valid samples logs nothing, so its drops are reported with the next logged interval.
+            rejected = self._rejected
+            if samples:
+                self._rejected = 0
 
         if not samples:
-            log.warning(
-                f"OFUCallback: no nvidia-smi samples collected at iteration {iteration}. "
-                "Check that the dmon subprocess launched and that the mmaact column is present."
-            )
+            # dmon samples every 5 s, so an interval shorter than that can be empty; the next interval with a sample
+            # reports it. Warn if dmon exited, or once per stall if it runs but no row has parsed for a while (for
+            # example rows of "-" values).
+            if self._process.poll() is not None:
+                log.warning(
+                    f"OFUCallback: nvidia-smi dmon exited (code {self._process.returncode}); no OFU samples at "
+                    f"iteration {iteration}."
+                )
+            elif since_last_sample > _STALE_SAMPLES_SECONDS and not self._stall_reported:
+                self._stall_reported = True
+                log.warning(
+                    f"OFUCallback: no valid nvidia-smi dmon sample for {since_last_sample:.0f} s at iteration "
+                    f"{iteration}; check that its mmaact and pclk columns report values."
+                )
             return
+        self._stall_reported = False
 
         # Compute per-GPU OFU: mmaact * (pclk / max_pclk)
         max_pclk = self.hardware_target.max_pclk_mhz
@@ -261,7 +295,7 @@ class OFUCallback(EveryN):
         gpu_mmaact: dict[int, list[float]] = defaultdict(list)
         gpu_pclk: dict[int, list[float]] = defaultdict(list)
         for gpu_idx, mmaact, pclk in samples:
-            gpu_ofu[gpu_idx].append(mmaact * (pclk / max_pclk))
+            gpu_ofu[gpu_idx].append(ofu_percent(mmaact, pclk, max_pclk))
             gpu_mmaact[gpu_idx].append(mmaact)
             gpu_pclk[gpu_idx].append(pclk)
 
@@ -275,7 +309,8 @@ class OFUCallback(EveryN):
             "ofu/mmaact": sum(all_mmaact) / len(all_mmaact),
             "ofu/avg_pclk_mhz": sum(all_pclk) / len(all_pclk),
             "ofu/num_samples": float(len(samples)),
+            "ofu/rejected_samples": float(rejected),
         }
 
-        if wandb.run is not None:
+        if wandb is not None and wandb.run is not None:
             wandb.log(log_info, step=iteration)

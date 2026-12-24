@@ -5,62 +5,14 @@ from typing import Any, List
 
 import attrs
 
-from cosmos_framework.utils import config
-from cosmos_framework.configs.base.reasoner.defaults.policy_config import PolicyConfig
+from cosmos_framework.callbacks.offline_kd_metrics import add_offline_kd_callback
+from cosmos_framework.configs.base.config import TrainingConfig
+from cosmos_framework.configs.base.defaults.reasoner_data import DataSetting
+from cosmos_framework.configs.base.defaults.reasoner_policy import PolicyConfig
 
 
 @attrs.define(slots=False)
-class DataSetting:
-    """Configuration for data.
-
-    Attributes:
-        qwen_max_video_token_length: Maximum video token length.
-        qwen_target_fps: Target fps for video sampling.
-        text_chat_order: Order of text items in user messages.
-        custom_system_prompt: System prompt injected when a conversation has no leading system message.
-        strip_original_system_prompt: Remove existing system messages before optional custom prompt injection.
-        distributor_type: "with_replace" (WeightedShardlistBasic) or "no_replace" (NoReplaceShardlistBasic).
-        distributor_seed: Seed for the distributor.
-        max_batch_size: Hard cap on the number of samples in each dynamic batch.
-        max_tokens: Per-sample token limit used by filtering.
-        max_tokens_in_batch: Padded-token budget for dynamic batching.
-        long_threshold: Single seed-sample length threshold that emits the sample alone.
-    """
-
-    qwen_max_video_token_length: int = 8192
-    qwen_max_image_token_length: int = 8192
-    qwen_target_fps: float = 4.0
-    text_chat_order: str = attrs.field(
-        default="text_end",
-        validator=attrs.validators.in_({"text_end", "text_start", "random"}),
-    )
-    custom_system_prompt: str | None = "You are a helpful assistant."
-    strip_original_system_prompt: bool = False
-    temporal_localization_output_format: str = attrs.field(
-        default="random",
-        validator=attrs.validators.in_({"dense_video_caption", "temporal_localization", "temporal_caption", "random"}),
-    )
-    temporal_localization_fps: float = 1.0
-    # For packed dataset
-    max_batch_size: int = 1
-    max_tokens: int = 16000
-    max_tokens_in_batch: int = 16000
-    long_threshold: int = 6400
-    # "with_replace" (WeightedShardlistBasic) or "no_replace" (NoReplaceShardlistBasic).
-    distributor_type: str = attrs.field(
-        default="with_replace",
-        validator=attrs.validators.in_({"with_replace", "no_replace"}),
-    )
-    distributor_seed: int = 1993
-    webdataset_detshuffle: bool = False
-    num_data_workers: int = 8
-    data_prefetch_factor: int | None = 1
-    val_split_ratio: float = 0.0
-    recipe_name: str | None = None
-
-
-@attrs.define(slots=False)
-class Config(config.Config):
+class Config(TrainingConfig):
     policy: PolicyConfig = PolicyConfig()
     data_setting: DataSetting = DataSetting()
     defaults: List[Any] = attrs.field(
@@ -79,3 +31,19 @@ class Config(config.Config):
             {"experiment": None},
         ]
     )
+
+    def __attrs_post_init__(self) -> None:
+        # Saved YAML materializes ${executor.config}. Rebind it after overrides so fused CE uses the executor's policy.
+        if self.executor is not None and self.model is not None and "executor_config" in self.model:
+            self.model.executor_config = self.executor.config
+
+    def validate(self) -> None:
+        super().validate()
+        add_offline_kd_callback(self)  # policy.offline_kd: KD recipe check and Megatron's KD report
+
+
+def make_config() -> Config:
+    """The YAML loader registers recipes through the module that defines Config."""
+    from cosmos_framework.configs.base.reasoner.config import make_config as make_reasoner_config
+
+    return make_reasoner_config()

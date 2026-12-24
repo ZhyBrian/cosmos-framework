@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from examples.umift.infer import (
+    EdgeFDInference,
     _copy_value,
     _numpy,
     _structure_runtime_configs,
@@ -118,4 +119,4 @@ def load_history_model(
     evidence = strict_dcp_key_evidence(wrapper.model, checkpoint)
     evidence.update({"checkpoint": str(checkpoint.resolve()), "history_frames": history_frames,
                      "loader": "Cosmos3OmniModel.from_pretrained_dcp"})
-    return wrapper.model, resolved, evidence
+    return EdgeFDInference(wrapper), resolved, evidence

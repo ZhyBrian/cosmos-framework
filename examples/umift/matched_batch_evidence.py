@@ -10,7 +10,7 @@ from typing import Any
 import torch
 import torch.distributed as dist
 
-from cosmos_framework.utils.callback import Callback
+from cosmos_framework.callbacks.base import Callback
 
 
 def _tensor_tree_sha256(value: Any) -> str:

@@ -500,7 +500,7 @@ def get_umift_packing_dataloader(**kwargs: Any) -> Any:
     construction; resume discards that buffer and its already-started iterator,
     then creates a fresh iterator after restoring the dataset offset.
     """
-    from cosmos_framework.data.generator.joint_dataloader import PackingDataLoader
+    from cosmos_framework.datasets.generator.joint_dataloader import PackingDataLoader
 
     if kwargs.get("max_samples_per_batch") != 1:
         raise ValueError("exact UMI-FT resume requires max_samples_per_batch=1")

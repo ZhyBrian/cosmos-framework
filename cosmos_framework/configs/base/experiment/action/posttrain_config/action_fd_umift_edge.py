@@ -13,8 +13,8 @@ from cosmos_framework.data.generator.action.datasets.umift_zarr_dataset import (
     get_umift_packing_dataloader,
     get_umift_zarr_sft_dataset,
 )
-from cosmos_framework.data.generator.processors import build_processor
-from cosmos_framework.data.generator.joint_dataloader import RankPartitionedDataLoader
+from cosmos_framework.data.reasoner.processors.factory import build_processor
+from cosmos_framework.datasets.generator.joint_dataloader import RankPartitionedDataLoader
 from cosmos_framework.utils.lazy_config import LazyCall as L
 from cosmos_framework.utils.lazy_config import LazyDict
 

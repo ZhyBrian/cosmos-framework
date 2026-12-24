@@ -79,8 +79,8 @@ def test_overfit_fixed_rank_windows_and_invalid_loss_contract() -> None:
 
 def test_runtime_uses_real_model_loss_without_optimizer_or_backward() -> None:
     source = SCRIPT.read_text(encoding="utf-8")
-    assert "model.training_step(batch, draw)" in source
-    assert "model._add_noise_to_input" in source
+    assert "executor.training_step(batch, draw)" in source
+    assert "executor._add_noise_to_input" in source
     assert "torch.no_grad()" in source
     assert "init_optimizer_scheduler" not in source
     assert ".backward(" not in source

@@ -69,7 +69,7 @@ def test_joint_score_units_and_explicit_weight():
 
 
 def test_joint_canvas_loss_mask_and_action_time_positions():
-    from cosmos_framework.data.generator.sequence_packing.sequence import PackedSequenceBuilder
+    from cosmos_framework.data.sequence_packing.common.sequence import PackedSequenceBuilder
     b=PackedSequenceBuilder();b.begin_sample(0)
     b.pack_vision_tokens(input_vision_tokens=torch.zeros(1,48,6,16,32),
         condition_frame_indexes_vision=[0,1],input_timestep=.5,latent_patch_size=2,

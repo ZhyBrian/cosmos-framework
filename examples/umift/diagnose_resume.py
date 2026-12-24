@@ -143,8 +143,9 @@ def _wrap_method(cls: type, name: str, capture: Callable[[tuple[Any, ...], dict[
 
 def install_diagnostics() -> None:
     import cosmos_framework.callbacks.grad_clip as grad_clip_module
-    from cosmos_framework.model.generator.omni_mot_model import OmniMoTModel
-    from cosmos_framework.trainer import ImaginaireTrainer
+    from cosmos_framework.trainer.pipelines.mot.executor import MoTPipelineExecutor
+    from cosmos_framework.trainer.pipelines.mot.pipeline import MoTPipeline
+    from cosmos_framework.trainer.trainer import Trainer
 
     captures: dict[str, Any] = {}
 
@@ -154,7 +155,7 @@ def install_diagnostics() -> None:
     def capture_noise_level(_args: tuple[Any, ...], _kwargs: dict[str, Any], result: Any) -> None:
         captures["vision_noise_level"] = {"value": _record(result), "rng_after": _rng_record()}
 
-    noising_signature = inspect.signature(OmniMoTModel._add_noise_to_input)
+    noising_signature = inspect.signature(MoTPipelineExecutor._add_noise_to_input)
 
     def capture_noising(args: tuple[Any, ...], kwargs: dict[str, Any], result: Any) -> None:
         bound = noising_signature.bind(None, *args, **kwargs)
@@ -167,13 +168,13 @@ def install_diagnostics() -> None:
             "rng_after": _rng_record(),
         }
 
-    _wrap_method(OmniMoTModel, "_get_training_inputs", capture_training_inputs)
-    _wrap_method(OmniMoTModel, "_get_train_noise_level_vision", capture_noise_level)
-    _wrap_method(OmniMoTModel, "_add_noise_to_input", capture_noising)
-    _wrap_method(OmniMoTModel, "denoise", lambda _a, _k, out: captures.__setitem__("prediction", _record(out)))
-    _wrap_method(OmniMoTModel, "_compute_losses", lambda _a, _k, out: captures.__setitem__("losses", _record(out)))
+    _wrap_method(MoTPipelineExecutor, "_get_training_inputs", capture_training_inputs)
+    _wrap_method(MoTPipelineExecutor, "_get_train_noise_level_vision", capture_noise_level)
+    _wrap_method(MoTPipelineExecutor, "_add_noise_to_input", capture_noising)
+    _wrap_method(MoTPipeline, "denoise", lambda _a, _k, out: captures.__setitem__("prediction", _record(out)))
+    _wrap_method(MoTPipelineExecutor, "_compute_losses", lambda _a, _k, out: captures.__setitem__("losses", _record(out)))
 
-    original_training_step = OmniMoTModel.training_step
+    original_training_step = MoTPipelineExecutor.training_step
     trace_micro_slot = 0
     manifest_written = False
 
@@ -186,16 +187,16 @@ def install_diagnostics() -> None:
             _write({**_MANIFEST, "cuda_current_device": torch.cuda.current_device()})
             manifest_written = True
         active = iteration == TRACE_ITERATION
-        self._umift_diag_active = active
+        self._umift_diag_active = self.pipeline._umift_diag_active = active
         if active:
             captures.clear()
             before = _rng_record()
             batch = _record(data_batch)
-            buffers = {name: _record(value) for name, value in self.net.named_buffers()}
+            buffers = {name: _record(value) for name, value in self.pipeline.net.named_buffers()}
         try:
             result = original_training_step(self, data_batch, iteration)
         finally:
-            self._umift_diag_active = False
+            self._umift_diag_active = self.pipeline._umift_diag_active = False
         if active:
             _write({"event": "microbatch", "iteration": iteration, "micro_slot": trace_micro_slot,
                     "input": batch, "buffers_before": buffers, "rng_before": before,
@@ -203,34 +204,32 @@ def install_diagnostics() -> None:
             trace_micro_slot += 1
         return result
 
-    OmniMoTModel.training_step = training_step
+    MoTPipelineExecutor.training_step = training_step
 
     backward_slot = 0
-    original_after_backward = OmniMoTModel.on_after_backward
+    original_after_backward = MoTPipelineExecutor.on_after_backward
 
     def after_backward(self: Any, *args: Any, **kwargs: Any) -> Any:
         nonlocal backward_slot
         result = original_after_backward(self, *args, **kwargs)
         if getattr(self, "_umift_diag_backward_active", False):
             _write({"event": "backward", "iteration": TRACE_ITERATION, "micro_slot": backward_slot,
-                    "cumulative_raw_gradient": _gradient_record(self), "rng_after": _rng_record()})
+                    "cumulative_raw_gradient": _gradient_record(self.pipeline), "rng_after": _rng_record()})
             backward_slot += 1
         return result
 
-    OmniMoTModel.on_after_backward = after_backward
+    MoTPipelineExecutor.on_after_backward = after_backward
 
-    original_trainer_step = ImaginaireTrainer.training_step
+    original_trainer_step = Trainer.training_step
 
-    def trainer_step(self: Any, model_ddp: Any, *args: Any, **kwargs: Any) -> Any:
-        bound = inspect.signature(original_trainer_step).bind(self, model_ddp, *args, **kwargs)
-        active = bound.arguments.get("iteration", 0) == TRACE_ITERATION
-        model_ddp._umift_diag_backward_active = active
+    def trainer_step(self: Any, data: Any, iteration: int = 0) -> Any:
+        self.executor._umift_diag_backward_active = iteration == TRACE_ITERATION
         try:
-            return original_trainer_step(self, model_ddp, *args, **kwargs)
+            return original_trainer_step(self, data, iteration)
         finally:
-            model_ddp._umift_diag_backward_active = False
+            self.executor._umift_diag_backward_active = False
 
-    ImaginaireTrainer.training_step = trainer_step
+    Trainer.training_step = trainer_step
 
     norm_capture: dict[str, Any] = {}
     norm_active = False
@@ -266,18 +265,19 @@ def install_diagnostics() -> None:
 
     grad_clip_module.GradClip.on_before_optimizer_step = grad_clip
 
-    original_optimizer_step = ImaginaireTrainer._optimizer_step
+    original_optimizer_step = Trainer._optimizer_step
 
-    def optimizer_step(self: Any, model: Any, optimizer: Any, scheduler: Any, grad_scaler: Any, iteration: int) -> None:
+    def optimizer_step(self: Any, iteration: int) -> None:
         if iteration != TRACE_ITERATION:
-            return original_optimizer_step(self, model, optimizer, scheduler, grad_scaler, iteration)
+            return original_optimizer_step(self, iteration)
+        model, optimizer = self.executor.pipeline, self.optimizer
         before = _optimizer_record(model, optimizer)
-        result = original_optimizer_step(self, model, optimizer, scheduler, grad_scaler, iteration)
+        result = original_optimizer_step(self, iteration)
         _write({"event": "optimizer", "iteration": iteration, "before": before,
                 "after": _optimizer_record(model, optimizer), "rng_after": _rng_record()})
         return result
 
-    ImaginaireTrainer._optimizer_step = optimizer_step
+    Trainer._optimizer_step = optimizer_step
 
 
 def main() -> None:

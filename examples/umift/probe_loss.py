@@ -106,8 +106,10 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
     import torch.distributed as dist
 
     from cosmos_framework.configs.toml_config.sft_config import load_experiment_from_toml
-    from cosmos_framework.utils import distributed, misc
-    from cosmos_framework.utils.context_managers import data_loader_init, distributed_init, model_init
+    from cosmos_framework.parallelism import context as distributed
+    from cosmos_framework.runtime import device as misc
+    from cosmos_framework.runtime.launch import init_runtime
+    from cosmos_framework.runtime.launch.context_managers import data_loader_init, distributed_init, model_init
     from cosmos_framework.utils.lazy_config import instantiate
 
     if torch.are_deterministic_algorithms_enabled():
@@ -118,24 +120,26 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
     os.environ["UMIFT_STAGE"] = "overfit"
     os.environ["IMAGINAIRE_OUTPUT_ROOT"] = str(args.scratch.resolve())
     config = load_experiment_from_toml(args.toml, extra_overrides=[f"job.name=loss_probe_{args.label}"])
+    with distributed_init():
+        distributed.init()
+    if dist.get_world_size() != 4:
+        raise RuntimeError("loss probe requires torchrun --nproc_per_node=4")
     config.validate()
     config.freeze()
+    init_runtime(config)
     trainer = config.trainer.type(config)
     resume_keys, source = trainer.checkpointer.keys_to_resume_during_load()
     if source is None or not source.warm_start or set(resume_keys) != {"model"}:
         raise RuntimeError(f"probe requires isolated model-only warmstart, got source={source}, keys={resume_keys}")
 
-    with distributed_init():
-        distributed.init()
-    if dist.get_world_size() != 4:
-        raise RuntimeError("loss probe requires torchrun --nproc_per_node=4")
     rank = dist.get_rank()
     with model_init():
         model = instantiate(config.model)
     with data_loader_init():
         loader = instantiate(config.dataloader_train)
+    executor = instantiate(config.executor, pipeline=model)
     model = model.to("cuda", memory_format=config.trainer.memory_format)
-    model.on_train_start(config.trainer.memory_format)
+    executor.on_train_start(config.trainer.memory_format)
     trainer.checkpointer.load(model)
     loader.set_start_iteration(0)
     iterator = iter(loader)
@@ -146,19 +150,19 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
         batch = misc.to(next(iterator), device="cuda")
         seed = reset_probe_rng(draw, rank)
         captured: dict[str, Any] = {}
-        original = model._add_noise_to_input
+        original = executor._add_noise_to_input
 
         def capture(self: Any, *call_args: Any, **call_kwargs: Any) -> Any:
             result = original(*call_args, **call_kwargs)
             captured["noised"] = result
             return result
 
-        model._add_noise_to_input = types.MethodType(capture, model)
+        executor._add_noise_to_input = types.MethodType(capture, executor)
         try:
             with torch.no_grad():
-                output, loss = model.training_step(batch, draw)
+                output, loss = executor.training_step(batch, draw)
         finally:
-            model._add_noise_to_input = original
+            executor._add_noise_to_input = original
         noised = captured["noised"]
         global_loss = loss.detach().float().clone()
         dist.all_reduce(global_loss, op=dist.ReduceOp.SUM)

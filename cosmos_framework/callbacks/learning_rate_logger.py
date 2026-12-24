@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: OpenMDW-1.1
 
 import torch
-import wandb
 
-from cosmos_framework.utils import distributed
-from cosmos_framework.utils.callback import Callback
+try:
+    import wandb
+except ImportError:
+    wandb = None  # type: ignore[assignment]
+
+from cosmos_framework.callbacks.base import Callback
+from cosmos_framework.parallelism import context as distributed
 
 
 class LearningRateLogger(Callback):

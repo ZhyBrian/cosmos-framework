@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from examples.umift.infer import _numpy, strict_dcp_key_evidence, validate_checkpoint_path
+from examples.umift.infer import EdgeFDInference, _numpy, strict_dcp_key_evidence, validate_checkpoint_path
 
 HISTORY_FRAMES = 5
 DEFAULT_NOISE_SEED = 495100992
@@ -109,7 +109,7 @@ def load_local_model(sft_toml: Path, checkpoint: Path, modality: str) -> tuple[A
         modality=modality,
         canvas_shape=[3, 21, 256, 512 if modality == "rgbd" else 256],
     )
-    return wrapper.model, resolved, evidence
+    return EdgeFDInference(wrapper), resolved, evidence
 
 
 def check_sampling_reference(reference: dict[str, Any], *, noise_seed: int, num_steps: int) -> None:

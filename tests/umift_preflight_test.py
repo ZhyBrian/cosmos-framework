@@ -31,7 +31,7 @@ def test_a40_env_activates_fixed_conda_env_and_checks_actual_python() -> None:
     assert '"${CONDA_PREFIX-}" != "$_umift_env"' in source
     assert "command -v python" in source
     assert "os.path.realpath(sys.executable)" in source
-    assert '0|0,1,2,3)' in source
+    assert '0|0,1,2,3|4,5,6,7)' in source
     assert 'CURAND_HOME="$_umift_site/nvidia/curand"' in source
     assert 'CUDNN_HOME="$_umift_site/nvidia/cudnn"' in source
     assert 'NVRTC_HOME="$_umift_site/nvidia/cuda_nvrtc"' in source

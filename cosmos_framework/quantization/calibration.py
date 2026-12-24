@@ -27,12 +27,12 @@ from datasets import load_dataset
 from modelopt.torch.utils.vlm_dataset_utils import get_vlm_dataset_dataloader
 from PIL import Image
 
-from cosmos_framework.data.generator.sequence_packing import SequencePlan
-from cosmos_framework.model.generator.diffusion.samplers.fixed_step import (
-    FixedStepSampler,
-)
-from cosmos_framework.model.generator.utils.data_and_condition import (
+from cosmos_framework.data.generator.conditioning.data_and_condition import (
     GenerationDataClean,
+)
+from cosmos_framework.data.sequence_packing.common.sequence import SequencePlan
+from cosmos_framework.generation.diffusion.solvers.fixed_step import (
+    FixedStepSampler,
 )
 
 QUANT_CONFIGS = {"fp8": mtq.FP8_DEFAULT_CFG}
@@ -47,7 +47,7 @@ _BASE_SKIP_TOKENS = (
     "norm_moe_gen|rotary_emb|action2llm|llm2action|sound2llm|llm2sound"
 )
 _BASE_SKIP_TOKENS_NO_LM = (
-    "time_embedder|vae2llm|llm2vae|embed_tokens|"
+    "visual|lm_head|time_embedder|vae2llm|llm2vae|embed_tokens|"
     "norm_q|norm_k|input_layernorm|post_attention_layernorm|"
     "norm_moe_gen|rotary_emb|action2llm|llm2action|sound2llm|llm2sound"
 )
@@ -135,11 +135,12 @@ def apply_legacy_attention(model, *, text_width: int = 512) -> None:
     """
     import torch.nn.functional as F
 
-    from cosmos_framework.data.generator.sequence_packing.runtime import (
+    from cosmos_framework.model.mot.sequence_pack import (
         from_mode_splits,
-        get_causal_seq_padded,
-        get_full_only_seq_padded,
+        get_causal_seq,
+        get_full_only_seq,
         get_gen_seq,
+        get_num_real_samples,
         get_num_real_tokens,
         get_und_seq,
     )
@@ -150,7 +151,7 @@ def apply_legacy_attention(model, *, text_width: int = 512) -> None:
             or attention_mask.control_stream_token_ranges is not None
             or attention_mask.flex_block_mask is not None
             or kwargs.get("memory_value") is not None
-            or query_pack["sample_offsets"].shape[0] != 2
+            or get_num_real_samples(query_pack) != 1
         ):
             raise ValueError(
                 "legacy calibration behavior supports only single-sample, "
@@ -163,9 +164,9 @@ def apply_legacy_attention(model, *, text_width: int = 512) -> None:
         def flatten_heads(tensor: torch.Tensor) -> torch.Tensor:
             return tensor.squeeze(0).transpose(0, 1).flatten(-2, -1)
 
-        causal_q, _, _ = get_causal_seq_padded(query_pack)
-        causal_k, _, _ = get_causal_seq_padded(key_pack)
-        causal_v, _, _ = get_causal_seq_padded(value_pack)
+        causal_q, _ = get_causal_seq(query_pack)
+        causal_k, _ = get_causal_seq(key_pack)
+        causal_v, _ = get_causal_seq(value_pack)
         causal_output = F.scaled_dot_product_attention(
             heads_first(causal_q),
             heads_first(causal_k),
@@ -184,7 +185,7 @@ def apply_legacy_attention(model, *, text_width: int = 512) -> None:
         key_gen = get_gen_seq(generation_key_pack)[:num_gen]
         value_und = get_und_seq(value_pack)[:num_und]
         value_gen = get_gen_seq(value_pack)[:num_gen]
-        full_q, _, _ = get_full_only_seq_padded(query_pack)
+        full_q, _ = get_full_only_seq(query_pack)
         zero_k = key_und.new_zeros((padding_rows, *key_und.shape[1:]))
         zero_v = value_und.new_zeros((padding_rows, *value_und.shape[1:]))
         generation_output = F.scaled_dot_product_attention(
@@ -210,7 +211,7 @@ def apply_legacy_attention(model, *, text_width: int = 512) -> None:
     )
 
 
-def build_quant_config(algo: str = "max") -> dict:
+def build_quant_config(model, algo: str = "max", skip_filter=None) -> dict:
     """FP8 quant config for the requested calibration algorithm.
 
     Only per-tensor ``max`` (the production recipe) is wired up here; the NIM
@@ -219,6 +220,9 @@ def build_quant_config(algo: str = "max") -> dict:
     cfg = copy.deepcopy(QUANT_CONFIGS["fp8"])
     if algo != "max":
         raise ValueError(f"cookbook supports --quant-algo max only, got {algo!r}")
+    for name, _ in model.named_modules():
+        if skip_filter is not None and skip_filter(name):
+            cfg["quant_cfg"].append({"quantizer_name": name + "*", "enable": False})
     return cfg
 
 
@@ -240,7 +244,7 @@ def build_filter(
     """Return ``module_name -> True`` if its quantizers should be disabled."""
     tokens = [_BASE_SKIP_TOKENS_NO_LM if quantize_language_model else _BASE_SKIP_TOKENS]
     if skip_generation_quant:
-        tokens.append(r"gen_layers\.")
+        tokens.append(r"moe_gen")
     pattern = re.compile(r".*(" + "|".join(tokens) + r").*")
 
     def filter_func(name: str) -> bool:
@@ -392,7 +396,7 @@ def _pack_framework_denoiser_input(
         x0_tokens_vision=[latent],
         fps_vision=torch.tensor([frame_rate], dtype=torch.float32),
     )
-    packed_sequence = mdl._pack_input_sequence(
+    packed_sequence = mdl.pack_input_sequence(
         [SequencePlan(has_text=True, has_vision=True, condition_frame_indexes_vision=[0] if i2v else [])],
         [text_indexes],
         clean_data,
@@ -425,7 +429,9 @@ def _run_framework_denoiser(
         i2v=i2v,
     )
     prediction = mdl.denoise(data_batch_packed=packed_sequence)["preds_vision"]
-    return torch.stack(prediction)
+    # Each vision item already has shape [1, C, T, H, W]. Stacking would
+    # introduce an extra batch axis that grows the fixed-step sampler's latent.
+    return torch.cat(prediction, dim=0)
 
 
 def make_forward_loop(

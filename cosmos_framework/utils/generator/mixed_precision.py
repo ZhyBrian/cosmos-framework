@@ -93,14 +93,14 @@ class MixedPrecisionRuntime:
         self._modules_by_path: dict[str, list[nn.Module]] = {path: [] for path in PRECISION_PATHS}
         self._generation_high_precision = False
         self._trace: list[str] = []
-        self._block_provider = None  # set by Task 4
-        self.cached_bytes = 0  # set by Task 3
+        self._block_provider = None  # set later
+        self.cached_bytes = 0  # set later
 
     def install(self, net: nn.Module, blocks: list[nn.Module] | None = None) -> None:
         """Discover, validate, and tag every ModelOpt FP8 linear under ``net``."""
         # Import here: quantization.py imports are lazy-torchao friendly and
         # mixed_precision must not become a hard torchao dependency at import.
-        from cosmos_framework.utils.generator.quantization import _ModelOptFloat8Linear
+        from cosmos_framework.runtime.transforms.quantization import _ModelOptFloat8Linear
 
         for fqn, module in net.named_modules():
             if not isinstance(module, _ModelOptFloat8Linear):
@@ -246,7 +246,7 @@ class _BlockWeightProvider:
 
     def initialize(self) -> None:
         """Build per-block inventories, allocate the two slots, install hooks."""
-        from cosmos_framework.utils.generator.quantization import _ModelOptFloat8Linear
+        from cosmos_framework.runtime.transforms.quantization import _ModelOptFloat8Linear
 
         for block in self._blocks:
             entries: list[tuple[nn.Module, int, int, int]] = []

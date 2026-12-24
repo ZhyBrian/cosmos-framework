@@ -5,18 +5,24 @@ from __future__ import annotations
 
 import torch
 import torch.distributed as dist
-import wandb
 
-from cosmos_framework.model._base import ImaginaireModel
-from cosmos_framework.utils import distributed
-from cosmos_framework.utils.callback import Callback
-from cosmos_framework.model.generator.algorithm.loss.flow_matching import (
+try:
+    import wandb
+except ImportError:
+    wandb = None  # type: ignore[assignment]
+
+from cosmos_framework.callbacks.base import Callback
+from cosmos_framework.callbacks.wandb_log import _LossRecord
+from cosmos_framework.datasets.generator.action.utils.domain_utils import EMBODIMENT_TO_DOMAIN_ID
+from cosmos_framework.datasets.generator.action.utils.unified_action_schema import (
+    UNIFIED_ACTION_SLOT_GROUPS,
+)
+from cosmos_framework.parallelism import context as distributed
+from cosmos_framework.trainer.pipelines.base import PipelineBase
+from cosmos_framework.trainer.pipelines.mot.losses import (
     ACTION_SLOT_SAMPLE_COUNT_KEY,
     ACTION_SLOT_SAMPLE_LOSS_KEY,
 )
-from cosmos_framework.callbacks.wandb_log import _LossRecord
-from cosmos_framework.data.generator.action.utils.domain_utils import EMBODIMENT_TO_DOMAIN_ID
-from cosmos_framework.data.generator.action.utils.unified_action_schema import UNIFIED_ACTION_SLOT_GROUPS
 
 # Build inverse mapping: domain_id -> embodiment_type. First occurrence wins when multiple embodiment names share the
 # same domain id.
@@ -26,10 +32,15 @@ for _k, _v in EMBODIMENT_TO_DOMAIN_ID.items():
 NUM_ACTION_DOMAINS = max(DOMAIN_ID_TO_EMBODIMENT) + 1
 
 
+def _sample_domain_id(domain: int | torch.Tensor) -> int:
+    """A typed FDM sample starts with its camera domain, followed by any gripper routing IDs."""
+    return int(domain.reshape(-1)[0]) if isinstance(domain, torch.Tensor) else int(domain)
+
+
 class TrainingStatsCallback(Callback):
     """Callback for tracking and logging training mode and embodiment statistics to wandb."""
 
-    def __init__(self, log_freq: int = 100):
+    def __init__(self, log_freq: int = 100) -> None:
         super().__init__()
         self.log_freq = log_freq
         self._mode_counts: dict[str, int] = {}
@@ -68,7 +79,7 @@ class TrainingStatsCallback(Callback):
         if isinstance(domain_ids, int):
             domain_id_list = [domain_ids]
         elif isinstance(domain_ids, (list, tuple)):
-            domain_id_list = [int(d) for d in domain_ids if d is not None]
+            domain_id_list = [_sample_domain_id(d) for d in domain_ids if d is not None]
         elif isinstance(domain_ids, torch.Tensor):
             # Flatten to handle any shape (scalar, 1D, or 2D with trailing dim)
             domain_id_list = [int(d) for d in domain_ids.detach().cpu().flatten().tolist()]
@@ -171,7 +182,7 @@ class TrainingStatsCallback(Callback):
             first = next((d for d in domain_ids if d is not None), None)
             if first is None:
                 return None
-            domain_id = int(first)
+            domain_id = _sample_domain_id(first)
         else:
             domain_id = int(domain_ids)
         return DOMAIN_ID_TO_EMBODIMENT.get(domain_id, f"unknown_{domain_id}")
@@ -309,7 +320,7 @@ class TrainingStatsCallback(Callback):
     @torch.no_grad()
     def on_training_step_batch_end(
         self,
-        model: ImaginaireModel,
+        model: PipelineBase,
         data_batch: dict[str, torch.Tensor],
         output_batch: dict[str, torch.Tensor],
         loss: torch.Tensor,
@@ -389,7 +400,7 @@ class TrainingStatsCallback(Callback):
     @torch.no_grad()
     def on_training_step_end(
         self,
-        model: ImaginaireModel,
+        model: PipelineBase,
         data_batch: dict[str, torch.Tensor],
         output_batch: dict[str, torch.Tensor],
         loss: torch.Tensor,

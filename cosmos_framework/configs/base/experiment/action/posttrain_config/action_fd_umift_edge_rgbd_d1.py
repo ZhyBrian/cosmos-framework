@@ -33,12 +33,11 @@ action_fd_umift_edge_rgbd_b_continue = _make_continuation(
 )
 
 action_fd_umift_edge_rgbd_d1 = _make_continuation("action_fd_umift_edge_rgbd_d1")
-action_fd_umift_edge_rgbd_d1.model._target_ = (
-    "cosmos_framework.model.generator.umift_depth_model.UMIFTDepthModel"
-)
-action_fd_umift_edge_rgbd_d1.model.depth_aux_weight = (
-    "${oc.env:UMIFT_DEPTH_AUX_WEIGHT}"
-)
+# The mot_fsdp defaults supply executor.config and _recursive_=False.
+action_fd_umift_edge_rgbd_d1.executor = {
+    "_target_": "cosmos_framework.model.generator.umift_depth_model.UMIFTDepthExecutor",
+    "depth_aux_weight": "${oc.env:UMIFT_DEPTH_AUX_WEIGHT}",
+}
 
 for _name, _experiment in (
     ("action_fd_umift_edge_rgbd_b_continue", action_fd_umift_edge_rgbd_b_continue),

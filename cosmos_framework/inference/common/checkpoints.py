@@ -9,7 +9,6 @@ from uuid import uuid4
 
 import pydantic
 
-from cosmos_framework.inference.common.config import CONFIG_DIR
 from cosmos_framework.utils.checkpoint_db import (
     CheckpointConfig,
     CheckpointDirHf,
@@ -17,7 +16,6 @@ from cosmos_framework.utils.checkpoint_db import (
     CheckpointFileHf,
     CheckpointFileS3,
     RepositoryType,
-    register_checkpoint,
 )
 from cosmos_framework.utils.flags import TRAINING
 
@@ -119,14 +117,26 @@ def _materialize_avae_ckpt(local_dir: str) -> None:
         shutil.copyfile(str(config_path), str(json_path))
 
 
+def _register_runtime_checkpoint(checkpoint: CheckpointConfig) -> None:
+    """Expose the released asset to both the public callers and the pipeline codecs."""
+    from cosmos_framework.checkpoint.loading import CheckpointConfig as PipelineCheckpoint
+
+    checkpoint.register()
+    PipelineCheckpoint(**checkpoint.model_dump(), post_download=checkpoint.post_download).register()
+
+
 @functools.cache
 def register_checkpoints():
     """Register checkpoints used in hydra configs (tokenizers, VLM)."""
     for repository, revision in [
         ("Qwen/Qwen3-0.6B", "c1899de289a04d12100db370d81485cdf75e47ca"),
         ("Qwen/Qwen3-VL-2B-Instruct", "89644892e4d85e24eaac8bacfd4f463576704203"),
+        ("Qwen/Qwen3-VL-4B-Instruct", "ebb281ec70b05090aa6165b016eac8ec08e71b17"),
         ("Qwen/Qwen3-VL-8B-Instruct", "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b"),
+        ("Qwen/Qwen3-VL-30B-A3B-Instruct", "9c4b90e1e4ba969fd3b5378b57d966d725f1b86c"),
         ("Qwen/Qwen3-VL-32B-Instruct", "0cfaf48183f594c314753d30a4c4974bc75f3ccb"),
+        ("Qwen/Qwen3-VL-235B-A22B-Instruct", "710c13861be6c466e66de3f484069440b8f31389"),
+        ("nvidia/Cosmos-Reason2-2B", "9ce19a195e423419c349abfc86fd07178b230561"),
     ]:
         for s3_prefix in [
             # 'cosmos_framework.configs.base.defaults.vlm.download_tokenizer_files'
@@ -134,7 +144,7 @@ def register_checkpoints():
             # 'cosmos_framework.utils.generator.vlm.pretrained_models_downloader.maybe_download_hf_model_from_s3'
             "cosmos_reason2/hf_models",
         ]:
-            register_checkpoint(
+            _register_runtime_checkpoint(
                 CheckpointConfig(
                     uuid=uuid4().hex,
                     name=repository,
@@ -149,75 +159,17 @@ def register_checkpoints():
                 ),
             )
 
-    register_checkpoint(
-        CheckpointConfig(
-            uuid=uuid4().hex,
-            name="Cosmos3-Reasoner-8B-Private",
-            s3=CheckpointDirS3(
-                uri="s3://bucket/cosmos3/pretrained/huggingface/Cosmos-Reason/Cosmos3-Reasoner-8B-Private",
-            ),
-            hf=CheckpointDirHf(
-                repository="nvidia/Cosmos3-Nano-Reasoner",
-                revision="6406357cdc32fbf8db5f51ff7992343803b06961",
-            ),
-        ),
-    )
-
-    register_checkpoint(
-        CheckpointConfig(
-            uuid=uuid4().hex,
-            name="Cosmos3-Reasoner-32B-Private",
-            s3=CheckpointDirS3(
-                uri="s3://bucket/cosmos3/pretrained/huggingface/Cosmos-Reason/Cosmos3-Reasoner-32B-Private",
-            ),
-            hf=CheckpointDirHf(
-                repository="nvidia/Cosmos3-Super-Reasoner",
-                revision="b9b716f3508dfa442e0c8ba32fb5d0c9adf2a32c",
-            ),
-        ),
-    )
-
-    register_checkpoint(
-        CheckpointConfig(
-            uuid="c5236e3a-e846-49e3-a40c-67dfceefff5d",
-            name="Cosmos3-Nano-Reasoner-bb9c6f5",
-            s3=CheckpointDirS3(
-                uri="s3://bucket/cosmos3/pretrained/huggingface/Cosmos-Reason/Cosmos3-Nano-Reasoner-bb9c6f5",
-            ),
-            hf=CheckpointDirHf(
-                repository="nvidia/Cosmos3-Experimental",
-                subdirectory="c5236e3a-e846-49e3-a40c-67dfceefff5d",
-                revision="6ca42c5d0b96cb133e811c1bcced048d4acfaa12",
-            ),
-        ),
-    )
-
-    register_checkpoint(
-        CheckpointConfig(
-            uuid="4cb0c125-49a8-4e66-aebb-06e100affdb0",
-            name="Cosmos3-Super-Reasoner-b6df0d1",
-            s3=CheckpointDirS3(
-                uri="s3://bucket/cosmos3/pretrained/huggingface/Cosmos-Reason/Cosmos3-Super-Reasoner-b6df0d1",
-            ),
-            hf=CheckpointDirHf(
-                repository="nvidia/Cosmos3-Experimental",
-                subdirectory="4cb0c125-49a8-4e66-aebb-06e100affdb0",
-                revision="6ca42c5d0b96cb133e811c1bcced048d4acfaa12",
-            ),
-        )
-    )
-
     # The backbone URI Edge SFT recipes pin (edge_model_config), mapped to the
     # public nvidia/Cosmos3-Edge repo. Deliberately NO 'include' filter:
     # training's backbone seeding needs the full repo (the root safetensors
     # index points into transformer/*); export_model narrows its own download
     # to EDGE_VIT_BUNDLE_HF_INCLUDE at the call site.
-    register_checkpoint(
+    _register_runtime_checkpoint(
         CheckpointConfig(
             uuid=uuid4().hex,
-            name="Cosmos3-Edge-Reasoner-590c1c0",
+            name="Cosmos3-Edge",
             s3=CheckpointDirS3(
-                uri="s3://bucket/cosmos3/pretrained/huggingface/nvidia/Cosmos3-Edge-Reasoner-590c1c0",
+                uri="s3://bucket/Cosmos3-Edge",
             ),
             hf=CheckpointDirHf(
                 repository="nvidia/Cosmos3-Edge",
@@ -226,7 +178,7 @@ def register_checkpoints():
         ),
     )
 
-    register_checkpoint(
+    _register_runtime_checkpoint(
         CheckpointConfig(
             uuid=uuid4().hex,
             name="Wan2.1/vae",
@@ -241,7 +193,7 @@ def register_checkpoints():
         ),
     )
 
-    register_checkpoint(
+    _register_runtime_checkpoint(
         CheckpointConfig(
             uuid=uuid4().hex,
             name="Wan2.2/vae",
@@ -256,7 +208,7 @@ def register_checkpoints():
         ),
     )
 
-    register_checkpoint(
+    _register_runtime_checkpoint(
         CheckpointConfig(
             uuid=uuid4().hex,
             name="AVAE",
@@ -275,38 +227,24 @@ def register_checkpoints():
         ),
     )
 
+    _register_runtime_checkpoint(
+        CheckpointConfig(
+            uuid=uuid4().hex,
+            name="LiDAR/vae",
+            s3=CheckpointFileS3(
+                uri="s3://bucket/pretrained/tokenizers/lidar/diffusion_pytorch_model.safetensors",
+            ),
+            hf=CheckpointFileHf(
+                repository="nvidia/Cosmos3-Nano-Transfer-Auto",
+                revision="main",
+                filename="lidar_vae/diffusion_pytorch_model.safetensors",
+            ),
+        ),
+    )
 
-CHECKPOINTS: dict[str, CheckpointConfig] = {
-    # Created using 'convert_model_to_dcp'
-    "Cosmos3-Nano-Train": CheckpointConfig(
-        name="Cosmos3-Nano-Train",
-        uuid=uuid4().hex,
-        config_file=str(CONFIG_DIR / "model/Cosmos3-Nano.yaml"),
-        experiment="cosmos3_ga_16bm8b_v1_midtrain",
-        s3=CheckpointDirS3(
-            uri="s3://bucket1/cosmos3_vfm/cosmos3_ga_midtraining/cosmos3_ga_16bm8b_v1_midtrain/checkpoints/iter_000012000/",
-        ),
-        hf=CheckpointDirHf(
-            repository="nvidia/Cosmos3-Experimental",
-            revision="a3743aa1092fbefc9c6f6ae8c8c17e56a78aea4b",
-            subdirectory="e77a607f-af13-4321-bbf5-92f3e90f05e1-train",
-        ),
-    ),
-    "Cosmos3-Super-Train": CheckpointConfig(
-        name="Cosmos3-Super-Train",
-        uuid=uuid4().hex,
-        config_file=str(CONFIG_DIR / "model/Cosmos3-Super.yaml"),
-        experiment="cosmos3_ga_64bm32b_v1_midtrain",
-        s3=CheckpointDirS3(
-            uri="s3://bucket1/cosmos3_vfm/cosmos3_ga_midtraining/cosmos3_ga_64bm32b_v1_midtrain/checkpoints/iter_000005000/",
-        ),
-        hf=CheckpointDirHf(
-            repository="nvidia/Cosmos3-Experimental",
-            revision="a3743aa1092fbefc9c6f6ae8c8c17e56a78aea4b",
-            subdirectory="d92be19a-42ab-4a96-bdf2-98d1c9724cd9-train",
-        ),
-    ),
-}
+
+CHECKPOINTS: dict[str, CheckpointConfig] = {}
+
 """Checkpoints used by tests."""
 
 

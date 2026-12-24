@@ -21,7 +21,7 @@ from cosmos_framework.inference.inference import (
     _point_tokenizer_node_at_dir,
 )
 from cosmos_framework.inference.model import _raise_on_missing_vision_keys
-from cosmos_framework.model.generator.mot.unified_mot import _load_bundled_vision_tower
+from cosmos_framework.checkpoint.formats.huggingface import _load_bundled_vision_tower
 
 _VISION_SPEC = {
     "vision_config": {"hidden_size": 16},
@@ -96,7 +96,7 @@ def test_reasoner_vision_capable_edge_lazy_tower():
     # Edge: include_visual=None BY DESIGN; SigLIP2 tower loads lazily -> capable.
     config = _vlm_model_config(
         target="cosmos3._src.vfm.models.mot.unified_mot.Nemotron3DenseVLTextForCausalLM",
-        model_name="nvidia/Cosmos3-Edge-Reasoner",
+        model_name="nvidia/Cosmos3-Edge",
         include_visual=None,
     )
     assert _reasoner_vision_capable(config)
@@ -151,7 +151,7 @@ def test_build_reasoner_data_fails_fast_for_visionless_qwen(tmp_path: Path):
     # Edge reasoner vision samples must not be blocked (lazy tower).
     edge = _vlm_model_config(
         target="cosmos3._src.vfm.models.mot.unified_mot.Nemotron3DenseVLTextForCausalLM",
-        model_name="nvidia/Cosmos3-Edge-Reasoner",
+        model_name="nvidia/Cosmos3-Edge",
         include_visual=None,
     )
     overrides._build_reasoner_data(model_config=edge, sample_meta=sample_meta)
@@ -200,7 +200,7 @@ def test_checkpoint_has_processor_files(tmp_path: Path):
 
 
 def test_vlm_model_size_covers_edge():
-    assert OmniSampleOverrides._VLM_MODEL_SIZE["nvidia/Cosmos3-Edge-Reasoner"] == "2B"
+    assert OmniSampleOverrides._VLM_MODEL_SIZE["nvidia/Cosmos3-Edge"] == "2B"
     # Edge training shift (Cosmos3-Edge.yaml): 256->3, 480->5, 720->10.
     assert OmniSampleOverrides._RESOLUTION_SHIFT_DEFAULTS[("2B", "480")] == 5.0
 
@@ -305,7 +305,7 @@ def test_legacy_qwen2_node_rewritten_to_local_dir(tmp_path: Path):
     # bundled files from the local dir (the original defect was a TypeError:
     # unexpected keyword argument 'tokenizer_type').
     from cosmos_framework.configs.base.defaults.reasoner import create_qwen2_tokenizer_with_download
-    from cosmos_framework.data.generator.processors import LLMTokenizerProcessor
+    from cosmos_framework.data.reasoner.processors.factory import LLMTokenizerProcessor
 
     kwargs = {key: value for key, value in node.items() if key != "_target_"}
     processor = create_qwen2_tokenizer_with_download(**kwargs)

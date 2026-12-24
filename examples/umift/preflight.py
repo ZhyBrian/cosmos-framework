@@ -379,8 +379,9 @@ def run_model(args: argparse.Namespace) -> dict[str, Any]:
     config = _load_config(args, artifacts)
     config_report = assert_edge_fd_config(config)
     import torch
-    from cosmos_framework.utils import distributed
-    from cosmos_framework.utils.context_managers import distributed_init, model_init
+    from cosmos_framework.parallelism import context as distributed
+    from cosmos_framework.runtime.launch import init_runtime
+    from cosmos_framework.runtime.launch.context_managers import distributed_init, model_init
     from cosmos_framework.utils.lazy_config import instantiate
 
     with distributed_init():
@@ -388,15 +389,17 @@ def run_model(args: argparse.Namespace) -> dict[str, Any]:
     assert torch.distributed.get_world_size() == 4, "model preflight requires torchrun --nproc_per_node=4"
     config.validate()
     config.freeze()
+    init_runtime(config)
     trainer = config.trainer.type(config)
     resume_keys, source = trainer.checkpointer.keys_to_resume_during_load()
     checkpoint_report = assert_checkpoint_source(set(resume_keys), source, args.expect_load)
     with model_init():
         model = instantiate(config.model)
+    executor = instantiate(config.executor, pipeline=model)
     model = model.to("cuda", memory_format=config.trainer.memory_format)
-    model.on_train_start(config.trainer.memory_format)
+    executor.on_train_start(config.trainer.memory_format)
     trainer.callbacks.on_optimizer_init_start()
-    optimizer, scheduler = model.init_optimizer_scheduler(config.optimizer, config.scheduler)
+    optimizer, scheduler = executor.init_optimizer_scheduler(config.optimizer, config.scheduler)
     scaler = torch.amp.GradScaler("cuda", **config.trainer.grad_scaler_args)
     trainer.callbacks.on_optimizer_init_end()
     rng_key = None

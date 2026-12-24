@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import os
+import pkgutil
 from pathlib import Path
 import shutil
 import subprocess
@@ -50,7 +51,14 @@ def test_experiment_is_registered_and_uses_edge_umift_fd_contract() -> None:
     assert "prefetch_factor" not in source
 
     registry = (ROOT / "cosmos_framework/configs/base/config.py").read_text(encoding="utf-8")
-    assert "action_fd_umift_edge" in registry
+    assert "import_all_modules_from_package(" in registry
+    package = ROOT / "cosmos_framework/configs/base/experiment"
+    for part in ("action", "posttrain_config"):
+        assert part in {entry.name for entry in pkgutil.iter_modules([str(package)]) if entry.ispkg}
+        package /= part
+    discovered = {entry.name for entry in pkgutil.iter_modules([str(package)])}
+    for suffix in ("", "_history", "_rgbd", "_rgbd_d1"):
+        assert f"action_fd_umift_edge{suffix}" in discovered
 
 
 def test_recipe_has_exact_edge_training_contract() -> None:

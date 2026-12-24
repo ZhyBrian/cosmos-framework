@@ -3,20 +3,20 @@
 import torch
 
 from cosmos_framework.algorithm.loss.umift_depth_aux import compute_depth_aux_loss
-from cosmos_framework.model.generator.omni_mot_model import OmniMoTModel
+from cosmos_framework.trainer.pipelines.mot.executor import MoTPipelineExecutor
 
 
-class UMIFTDepthModel(OmniMoTModel):
-    def __init__(self, config, depth_aux_weight=0.0):
+class UMIFTDepthExecutor(MoTPipelineExecutor):
+    def __init__(self, pipeline, config, depth_aux_weight=0.0):
         if not 0 <= float(depth_aux_weight) < float('inf'):
             raise ValueError('depth_aux_weight must be finite and nonnegative')
-        super().__init__(config)
+        super().__init__(pipeline, config)
         self.depth_aux_weight = float(depth_aux_weight)
 
     def training_step(self, data_batch, iteration):
         if self.depth_aux_weight == 0:
             return super().training_step(data_batch, iteration)
-        if self.parallel_dims is not None and self.parallel_dims.cp_enabled:
+        if self.pipeline.parallel_dims is not None and self.pipeline.parallel_dims.cp_enabled:
             raise ValueError('D1 depth sidecars currently require CP disabled')
         output, fm_loss = super().training_step(data_batch, iteration)
         device = fm_loss.device
@@ -49,7 +49,7 @@ class UMIFTDepthModel(OmniMoTModel):
             results.append(compute_depth_aux_loss(
                 x0=output['x0'][0], xt=output['xt'][0], pred=output['model_pred'][0],
                 sigma=output['sigma'][0], condition_mask=output['condition_mask_vision'][0],
-                decoder=self.tokenizer_vision_gen.decode_with_grad,
+                decoder=self.pipeline.tokenizer_vision_gen.decode_with_grad,
                 depth_m=depth, depth_metric_mask=metric_mask, error_on_empty_support=False,
             ))
             if bool(results[0].has_empty_support):

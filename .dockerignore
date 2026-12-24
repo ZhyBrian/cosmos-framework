@@ -1,8 +1,13 @@
 .venv
 .git
+**/__pycache__
+**/*.pyc
 /checkpoints
 /datasets
 /output
 /examples/**/checkpoints
 /examples/**/output
 /examples/**/datasets
+
+# Ludus is a separate package with its own third-party license.
+/packages/ludus-renderer

@@ -3,6 +3,7 @@
 
 """User-facing parallelism degrees shared by VFM and VLM trainers."""
 
+
 import attrs
 import torch
 
@@ -19,15 +20,17 @@ PRECISION_TO_TORCH_DTYPE: dict[str, torch.dtype] = {
 }
 
 
+
+
 @attrs.define(slots=False)
 class ParallelismConfig:
     # Number of ranks for sharding the model weights (FSDP). The default -1
     # auto-infers to world_size at runtime via ParallelDims.
     data_parallel_shard_degree: int = -1
 
-    # Number of ranks for replicating the model weights (HSDP outer dim).
-    # data_parallel_replicate_degree x data_parallel_shard_degree must divide
-    # world_size when both are explicitly set.
+    # Number of ranks for replicating the model weights (HSDP outer dim). The
+    # default -1 auto-infers to world_size // data_parallel_shard_degree at
+    # runtime. Explicit degrees are validated strictly against world_size.
     #
     # Pair with data_parallel_shard_degree=1 (and -1 here, which auto-infers to
     # world_size) for a replicate-only run: parameters are not sharded and
@@ -35,10 +38,47 @@ class ParallelismConfig:
     # fully_shard a (dp_replicate, 1) mesh rather than by a separate DDP wrapper.
     # Note that both degrees default such that shard-only is what you get if you
     # set neither.
-    data_parallel_replicate_degree: int = 1
+    data_parallel_replicate_degree: int = -1
 
     # Number of ranks for context parallelism.
     context_parallel_shard_degree: int = 1
+
+
+    # Number of ranks for expert parallelism (MoE models only). Shards each
+    # MoE layer's expert weights across this many ranks; tokens are routed to
+    # the owning rank with all-to-all dispatch/combine. The remaining
+    # world_size // expert_parallel_shard_degree ranks FSDP-shard the expert
+    # weights on their input-feature dim. Must divide world_size and num_experts. 1 disables EP.
+
+    expert_parallel_shard_degree: int = 1
+
+    # EP communication backend (used only when expert_parallel_shard_degree > 1). Both are dropless
+    # unless expert_parallel_capacity_factor caps the receive capacity:
+    #   "all_to_all" (default): torch all_to_all_single with a host sync for split sizes.
+    #   "hybrid_ep": NVIDIA HybridEP from DeepEP's hybrid-ep branch (deep_ep.HybridEPBuffer).
+    #     Its kernels take bfloat16 activations only; other compute dtypes raise before dispatch.
+    # See parallelism/strategies/ep_backends.py for what HybridEP needs installed.
+    expert_parallel_backend: str = "all_to_all"
+
+    # Largest token count one rank passes to one MoE call: the longest per-rank shard of the und
+    # or gen token stream after sequence packing, CP sharding and padding. Required (> 0) for
+    # "hybrid_ep", which sizes its buffer from it; a call with more tokens raises. Unused by
+    # "all_to_all".
+    expert_parallel_max_tokens_per_rank: int = 0
+
+    # Dispatch without reading token counts back to the host ("hybrid_ep"). Dropless static
+    # buffers must cover the worst-case routing, min(EP, num_experts / top_k) times the balanced
+    # load (4x at EP4, 16x at EP16+ for 128 experts / top-8): fine for small EP groups. Set False
+    # for large EP to size buffers from each step's actual counts (one host sync per MoE call).
+    expert_parallel_sync_free: bool = True
+
+    # Sync-free "hybrid_ep" only: size the static receive capacity to this multiple of the balanced
+    # load, max_tokens_per_rank * top_k rows per rank (the GShard per-expert capacity summed over a
+    # rank's experts, as Megatron's HybridEP moe_expert_rank_capacity_factor). Rows routed past it are
+    # dropped. None, or a factor at or above the worst-case imbalance (16 for 128 experts, top-8, at
+    # EP16+), keeps the dropless worst case. Dropping dispatches are counted on the device
+    # (ep_backends.hybrid_ep_token_drop_counts; logged by the hybrid_ep_token_drops callback).
+    expert_parallel_capacity_factor: float | None = None
 
     # Number of ranks for CFG parallelism.
     cfg_parallel_shard_degree: int = 1
@@ -56,6 +96,23 @@ class ParallelismConfig:
 
     # Inference-mode mesh toggle for ParallelDims.
     enable_inference_mode: bool = False
+
+    # Materialize unsharded decoder weights on CPU before inference offload setup.
+    inference_cpu_initialization: bool = False
+
+    # Keep per-decoder-layer FSDP shards on CPU between forward calls. This is
+    # inference-only, forces FSDP wrapping even for a singleton shard axis, and
+    # requires a checkpoint load that initializes every parameter.
+    fsdp_cpu_offload: bool = False
+    # Optionally offload only the first N decoder blocks, keeping the rest on the GPU.
+    fsdp_cpu_offload_blocks: int | None = None
+
+    # Inference-only. Shard each decoder block's reasoner ``mlp`` as its own FSDP2 unit,
+    # apart from the rest of the block. Diffusion inference with reused text K/V runs the
+    # reasoner MLP only on the first forward, so the generator-only forwards then skip
+    # gathering its weights (about half of a Qwen3-VL-235B-A22B block). Applies only when
+    # the text K/V reuse path is active.
+    fsdp_separate_reasoner_mlp: bool = False
 
     # Dtype of the FSDP-sharded "master" parameter copy: what nn.Parameter.data
     # holds on each rank, what the optimizer reads/writes against, and what the
@@ -81,3 +138,11 @@ class ParallelismConfig:
     # only the collective and its staging buffer change. The cost is precision, since
     # gradients are then summed across the shard group in bf16.
     fsdp_reduce_dtype: str | None = None
+
+    # Reasoner VLMs: wrap the trainable vision tower (Qwen3-VL-style ``model.visual``) and the
+    # trainable sound encoder each as one FSDP2 unit instead of one unit per layer. They stay
+    # sharded over dp_shard on the same mesh as every other unit; in training each unit stays
+    # gathered from its forward to its backward, so each encoder costs one all-gather and one
+    # gradient reduction per step instead of per-layer all-gathers in forward and backward and
+    # per-layer reductions. Frozen sound-encoder parameters stay outside FSDP as before.
+    fsdp_whole_encoders: bool = False

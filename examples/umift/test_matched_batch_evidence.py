@@ -16,11 +16,6 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-
-callback_module = types.ModuleType("cosmos_framework.utils.callback")
-callback_module.Callback = object
-sys.modules.setdefault("cosmos_framework.utils.callback", callback_module)
-
 from examples.umift.matched_batch_evidence import MatchedBatchEvidence  # noqa: E402
 
 
@@ -103,7 +98,7 @@ class MatchedBatchEvidenceTest(unittest.TestCase):
             scheduler=SimpleNamespace(cycle_lengths=[], f_min=[], warm_up_steps=[]),
             trainer=SimpleNamespace(max_iter=0, callbacks={}),
             checkpoint=SimpleNamespace(load_training_state=True, save_iter=0),
-            model=SimpleNamespace(_target_="base", depth_aux_weight=None),
+            model=SimpleNamespace(_target_="base"),
         )
         replacements = {
             "hydra": hydra_module,
@@ -120,6 +115,11 @@ class MatchedBatchEvidenceTest(unittest.TestCase):
         with mock.patch.dict(sys.modules, replacements):
             spec.loader.exec_module(module)
 
+        d1 = registered["action_fd_umift_edge_rgbd_d1"]
+        self.assertEqual(d1.model._target_, "base")
+        self.assertTrue(d1.executor["_target_"].endswith(".UMIFTDepthExecutor"))
+        self.assertEqual(d1.executor["depth_aux_weight"], "${oc.env:UMIFT_DEPTH_AUX_WEIGHT}")
+        self.assertFalse(hasattr(registered["action_fd_umift_edge_rgbd_b_continue"], "executor"))
         target = "examples.umift.matched_batch_evidence.MatchedBatchEvidence"
         for name in ("action_fd_umift_edge_rgbd_b_continue", "action_fd_umift_edge_rgbd_d1"):
             callback = registered[name].trainer.callbacks["matched_batch_evidence"]

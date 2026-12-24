@@ -1,16 +1,25 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: OpenMDW-1.1
 
+
+from __future__ import annotations
+
 import math
 from collections import defaultdict
 
 import torch
-import wandb
+import torch.distributed as dist
+
+try:
+    import wandb
+except ImportError:
+    wandb = None  # type: ignore[assignment]
+from torch.distributed.device_mesh import DeviceMesh
 from torch.distributed.tensor import DTensor
 
-from cosmos_framework.utils import log
-from cosmos_framework.utils.callback import Callback
-from cosmos_framework.utils.generator.input_probe import maybe_dump_post_clip
+from cosmos_framework.callbacks.base import Callback
+from cosmos_framework.runtime.logging import log
+from cosmos_framework.runtime.profiling.input_probe import maybe_dump_post_clip
 
 
 def _fused_nan_to_num(grads: list[torch.Tensor]) -> None:
@@ -81,6 +90,77 @@ def _group_params_by_mesh(parameters: list[torch.Tensor]) -> dict[str, list[torc
 
 
 @torch.no_grad()
+def _mesh_group_norm(grads: list[torch.Tensor], norm_type: float, foreach: bool | None) -> torch.Tensor:
+    """Norm of one mesh group's gradients, reduced over the mesh dimensions they are sharded across.
+
+    Each rank takes the norm of its local shards and the per-rank values are combined with one all-reduce per
+    sharded mesh dimension: summed ``norm ** p`` for a finite ``norm_type``, the maximum for ``inf``. A mesh
+    dimension a gradient is replicated along holds the same values on every rank, so it is not reduced, which is
+    what ``DTensor.full_tensor()`` on the norm of ``torch.nn.utils.get_total_norm`` does as well. Reducing the
+    local shards directly skips that path's per-gradient DTensor dispatch and its ``.item()`` check, which cost
+    tens of milliseconds of host time per step for a model with a few thousand gradients.
+
+    Every rank of a sharded mesh dimension must pass gradients for the same parameters, in the same order (as
+    FSDP2's gradient reduce-scatter already requires): each (mesh, sharded dims, device, dtype) key issues its own
+    all-reduces, so ranks with different keys would issue different collectives.
+
+    Returns:
+        A 0-dim fp32 tensor, the same on every rank of the group's mesh.
+    """
+    # Local shards keyed by (mesh, sharded mesh dims, device, dtype): ``_foreach_norm`` takes one device and dtype
+    # per call, and the shards of one key are reduced over the same process groups.
+    shards: dict[tuple[DeviceMesh | None, tuple[int, ...], torch.device, torch.dtype], list[torch.Tensor]] = (
+        defaultdict(list)
+    )
+    for grad in grads:
+        if isinstance(grad, DTensor):
+            sharded_dims = []
+            for dim, placement in enumerate(grad.placements):
+                if placement.is_shard():
+                    sharded_dims.append(dim)
+                elif placement.is_partial():
+                    raise ValueError(
+                        f"gradient with placements {grad.placements} is partial; its local shards do not add up "
+                        "to its norm, so it has to be reduced before clipping."
+                    )
+            local = grad.to_local()  # under no_grad, a view of the local shard without autograd bookkeeping
+            shards[(grad.device_mesh, tuple(sharded_dims), local.device, local.dtype)].append(local)
+        else:
+            shards[(None, (), grad.device, grad.dtype)].append(grad)
+
+    is_inf = math.isinf(norm_type)
+    group_value: torch.Tensor | None = None  # [] fp32: max of norms (inf) or sum of norm ** p
+    for (device_mesh, sharded_dims, device, _), local_grads in shards.items():
+        # FSDP2 leaves empty local shards on some ranks; they add nothing to the norm, and the inf-norm of an empty
+        # tensor is undefined. A rank whose shards of this key are all empty still joins the all-reduces below with
+        # a zero, so every rank issues the same collectives.
+        local_grads = [g for g in local_grads if g.numel() > 0]
+        if not local_grads:
+            value = torch.zeros((), device=device, dtype=torch.float32)
+        else:
+            if foreach is False:
+                norms = [torch.linalg.vector_norm(g, norm_type) for g in local_grads]
+            else:
+                norms = list(torch._foreach_norm(local_grads, norm_type))
+            value = torch.linalg.vector_norm(torch.stack(norms).float(), norm_type)  # [] fp32 local norm
+        if not is_inf:
+            value = value.pow(norm_type)
+        for dim in sharded_dims:
+            assert device_mesh is not None, "only DTensor shards have sharded mesh dimensions"
+            dist.all_reduce(
+                value,
+                op=dist.ReduceOp.MAX if is_inf else dist.ReduceOp.SUM,
+                group=device_mesh.get_group(dim),
+            )
+        if group_value is None:
+            group_value = value
+        else:
+            group_value = torch.maximum(group_value, value) if is_inf else group_value + value
+    assert group_value is not None, "a mesh group holds at least one gradient"
+    return group_value if is_inf else group_value.pow(1.0 / norm_type)
+
+
+@torch.no_grad()
 def _total_norm_by_mesh(
     parameters_by_mesh: dict[str, list[torch.Tensor]],
     norm_type: float = 2.0,
@@ -94,9 +174,9 @@ def _total_norm_by_mesh(
     We need to manually reduce the gradient norm across PP stages.
     See https://github.com/pytorch/torchtitan/issues/596 for details.
 
-    A scalar L2 norm is computed per mesh group, DTensor results are reduced to
-    local scalars via ``.full_tensor()``, and the per-mesh scalars are combined
-    into one global norm.
+    A scalar norm is computed per mesh group from the local gradient shards, reduced over the mesh
+    dimensions the gradients are sharded across (see ``_mesh_group_norm``), and the per-mesh scalars are
+    combined into one global norm.
 
     Every parameter in every group must have a gradient; callers are expected to
     pre-filter, as :meth:`GradClip.on_before_optimizer_step` does when it builds
@@ -109,8 +189,8 @@ def _total_norm_by_mesh(
 
     Returns:
         ``(total_norm, per_mesh_norms)`` where ``total_norm`` is the global
-        scalar norm, and ``per_mesh_norms`` maps each mesh-dim-names key
-        (or ``"default"`` for plain params) to its per-mesh L2 norm.
+        scalar fp32 norm, and ``per_mesh_norms`` maps each mesh-dim-names key
+        (or ``"default"`` for plain params) to its per-mesh norm.
     """
     if not parameters_by_mesh:
         raise ValueError(
@@ -122,42 +202,20 @@ def _total_norm_by_mesh(
     per_mesh_norms: dict[str, torch.Tensor] = {}
     per_mesh_norm_list = []
     for mesh, params in parameters_by_mesh.items():
-        grads = [p.grad for p in params]
-        mesh_norm = torch.nn.utils.get_total_norm(grads, norm_type, error_if_nonfinite, foreach)
-
-        # If mesh_norm is a DTensor, the placements must be
-        # `torch.distributed._tensor.ops.math_ops._NormPartial`.
-        # We can simply reduce the DTensor to get the total norm in this
-        # tensor's process group and then convert it to a local tensor.
-        if isinstance(mesh_norm, DTensor):
-            # Will reach here if any non-PP parallelism is used.
-            # If only using PP, mesh_norm will be a local tensor.
-
-            # Reduce over every mesh dimension — including an FT replicate dim if
-            # one exists — into a plain, rank-replicated tensor.
-            mesh_norm = mesh_norm.full_tensor()
-
-        # Both paths are supposed to land on one number per group: ``get_total_norm``
-        # reduces to 0-dim and ``full_tensor()`` preserves that. A norm that arrives
-        # un-reduced instead (some future DTensor path keeping a replica dimension)
-        # would be logged as a meaningless per-mesh magnitude and, on the
-        # single-group path below, become a non-scalar ``total_norm`` that rescales
-        # grads elementwise. Raise rather than assert, so ``python -O`` cannot strip
-        # the check; one ``numel()`` per mesh group costs nothing.
-        if mesh_norm.numel() != 1:
+        grads = [p.grad for p in params if p.grad is not None]
+        if len(grads) != len(params):
             raise ValueError(
-                f"grad norm for mesh {mesh!r} is not a scalar (shape {tuple(mesh_norm.shape)}); "
-                "it was not fully reduced over that mesh."
+                f"mesh group {mesh!r} has parameters without a gradient; filter them out before computing the norm."
             )
+        mesh_norm = _mesh_group_norm(grads, norm_type, foreach)
 
         # Expose the (rank-replicated) per-mesh scalar for diagnostic logging.
         per_mesh_norms[mesh] = mesh_norm
         per_mesh_norm_list.append(mesh_norm)
 
-    # Compute the total norm among all meshes. ``get_total_norm`` always reduces
-    # to 0-dim and ``full_tensor()`` preserves that, so stack (rather than cat)
-    # turns the per-mesh scalars into the 1-D tensor to reduce over without
-    # reshaping any of them first.
+    # Compute the total norm among all meshes. ``_mesh_group_norm`` always reduces
+    # to 0-dim, so stack (rather than cat) turns the per-mesh scalars into the 1-D
+    # tensor to reduce over without reshaping any of them first.
     if len(per_mesh_norm_list) > 1:
         per_mesh_norm_tensor = torch.stack(per_mesh_norm_list)
         if math.isinf(norm_type):
@@ -168,10 +226,17 @@ def _total_norm_by_mesh(
             total_norm = torch.sum(per_mesh_norm_tensor)
             total_norm **= 1.0 / norm_type
     else:
-        # A single mesh group's scalar — already checked to be one above — IS the
+        # A single mesh group's scalar — ``_mesh_group_norm`` always returns 0-dim — IS the
         # global norm; skip the pow/sum/pow round trip. This is VFM's current
         # FSDP-only path.
         total_norm = per_mesh_norm_list[0]
+
+    if error_if_nonfinite and not torch.isfinite(total_norm):
+        raise RuntimeError(
+            f"The total norm of order {norm_type} for gradients from `parameters` is non-finite, "
+            "so it cannot be clipped. To disable this error and scale the gradients by the "
+            "non-finite norm anyway, set `error_if_nonfinite=False`"
+        )
 
     return total_norm, per_mesh_norms
 
@@ -199,8 +264,8 @@ class GradClip(Callback):
 
     Params are grouped by their ``device_mesh`` (using mesh-dim-names as the
     key) once and cached; each step ``_total_norm_by_mesh`` computes a scalar
-    L2 norm per mesh group (reducing any DTensor result via ``.full_tensor()``)
-    and combines the per-mesh scalars into ONE global norm via
+    L2 norm per mesh group (from the local shards of DTensor gradients, all-reduced
+    over the mesh dims they are sharded along) and combines the per-mesh scalars into ONE global norm via
     ``sqrt(sum(per_mesh_norm**2))``, then ``_clip_grads_with_global_norm``
     scales the gradients by ``min(1, clip_norm / global_norm)``, passing every
     mesh group that same global scalar — a SINGLE GLOBAL rescale across every
@@ -223,11 +288,11 @@ class GradClip(Callback):
     (VLM), keys are ``clip_grad_norm/{mesh_key}`` plus ``clip_grad_norm/global``.
 
     Param-source semantics:
-      * ``track_per_modality=True`` (VFM): caller passes the ``OmniMoTModel``;
+      * ``track_per_modality=True`` (VFM): caller passes the ``PipelineBase``;
         only ``model.net.parameters()`` is iterated, matching legacy VFM
         behavior (the optimizer is built from ``self.net``).
       * ``track_per_modality=False`` (VLM): caller passes a single
-        ``ImaginaireModel`` or a list of model parts; ``parameters()`` is
+        ``PipelineBase`` or a list of model parts; ``parameters()`` is
         iterated and filtered by grad-presence.
 
     Args:
@@ -235,6 +300,11 @@ class GradClip(Callback):
       force_finite: if True, NaN/Inf in any grad is zeroed in-place and the
         norm re-measured, on the steps where the computed norm comes back
         non-finite (which is exactly the steps where some grad entry is).
+      error_if_nonfinite: if True, raise before clipping or optimizer update
+        whenever the global gradient norm is NaN/Inf. Takes precedence over
+        ``force_finite``.
+      release_cuda_cache_before_first_step: release unused allocator blocks once after the first backward,
+        before NCCL may lazily allocate the clipping communicator. Live tensors and clipping math are unchanged.
       track_per_modality: if True, route stats into image/video buckets via
         ``model.is_image_batch(data_batch)``. If False, accumulate into a
         single un-bucketed log group.
@@ -244,11 +314,16 @@ class GradClip(Callback):
         self,
         clip_norm: float = 1.0,
         force_finite: bool = True,
+        error_if_nonfinite: bool = False,
         track_per_modality: bool = False,
-    ):
+        release_cuda_cache_before_first_step: bool = False,
+    ) -> None:
         self.clip_norm = clip_norm
         self.force_finite = force_finite
+        self.error_if_nonfinite = error_if_nonfinite
         self.track_per_modality = track_per_modality
+        self.release_cuda_cache_before_first_step: bool = release_cuda_cache_before_first_step
+        self._first_step_cache_released: bool = False
 
         # Outer key: modality bucket name. For VLM we use a single bucket "" so
         # wandb keys are short (`clip_grad_norm/{mesh}`); for VFM the bucket is
@@ -324,11 +399,11 @@ class GradClip(Callback):
         if self.track_per_modality:
             # VFM: only clip `.net` params, matching legacy semantics + the
             # optimizer's actual param set.
-            assert not isinstance(model, list), "track_per_modality=True expects a single OmniMoTModel, not a list"
+            assert not isinstance(model, list), "track_per_modality=True expects a single PipelineBase, not a list"
             model_parts = [model.net]
         else:
             # VLM: frozen vlm/trainer/sft_trainer_cosmos_rl.py types
-            # model_parts as list[ImaginaireModel] (FSDP + PP, no DDP).
+            # model_parts as list[PipelineBase] (FSDP + PP, no DDP).
             model_parts = model if isinstance(model, list) else [model]
 
         # 2. Collect params with grads, per mesh group. The grouping itself is
@@ -341,17 +416,23 @@ class GradClip(Callback):
 
         # 3. No-grad / all-frozen step → skip. There is nothing to clip, and
         #    ``_total_norm_by_mesh`` rejects an empty grouping rather than
-        #    inventing a norm; deeper down, ``get_total_norm``'s own empty
-        #    fallback uses torch.cuda.current_device() and would crash on CPU.
+        #    inventing a norm.
         if not grouped_params:
             return
 
-        # 4. Compute per-mesh L2 norms (reducing DTensor results to local
-        #    scalars) and combine them into the single global norm that will
+        if self.release_cuda_cache_before_first_step and not self._first_step_cache_released:
+            # NCCL allocates outside PyTorch's caching allocator. The first long-context backward can leave
+            # almost all free device memory in that cache before clipping initializes its communicator.
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            self._first_step_cache_released = True
+
+        # 4. Compute per-mesh L2 norms (from the local DTensor shards, all-reduced
+        #    over their sharded mesh dims) and combine them into the single global norm that will
         #    rescale every mesh group.
         global_norm, per_mesh_norms = _total_norm_by_mesh(
             grouped_params,
-            error_if_nonfinite=False,
+            error_if_nonfinite=self.error_if_nonfinite,
             foreach=True,
         )
 
@@ -380,7 +461,7 @@ class GradClip(Callback):
 
         if not isinstance(model, list):
             raw_model = getattr(getattr(model, "model", None), "model", model)
-            maybe_dump_post_clip(raw_model, global_norm, self.clip_norm, iteration, tag="i4")
+            maybe_dump_post_clip(raw_model, global_norm, self.clip_norm, iteration, tag="native")
 
         # 7. Record diagnostic stats: pre-clip per-mesh sub-norms plus the
         #    actual global rescale norm.
@@ -421,6 +502,6 @@ class GradClip(Callback):
                     key = f"clip_grad_norm/{mesh_str}"
                 log_dict[key] = avg
                 if mesh_str == "global":
-                    log.info(f"{key}: {avg:.5f} (iteration {iteration})", rank0_only=False)
-        if wandb.run:
+                    log.info(f"{key}: {avg:.5f} (iteration {iteration})")
+        if wandb is not None and wandb.run:
             wandb.log(log_dict, step=iteration)

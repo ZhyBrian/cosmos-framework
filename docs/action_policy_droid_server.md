@@ -14,6 +14,7 @@ ______________________________________________________________________
 **Table of Contents**
 
 - [Policy Server](#policy-server)
+  - [Two-rank CFG parallelism](#two-rank-cfg-parallelism)
 - [Simulation Client](#simulation-client)
 
 ______________________________________________________________________
@@ -38,16 +39,19 @@ docker build \
   .
 ```
 
-Set your Hugging Face token and launch the container, which installs the dependencies:
+Run this block in Bash. If you need a token, create one with read access in your [Hugging Face settings](https://huggingface.co/settings/tokens). The container installs the dependencies on startup.
 
 ```bash
-# Set your Hugging Face token (https://huggingface.co/settings/tokens):
-export HF_TOKEN=<your_hf_token>
+if [[ -z "${HF_TOKEN:-}" ]]; then
+  read -r -s -p "Hugging Face token " HF_TOKEN
+  printf '\n'
+fi
+export HF_TOKEN
 
 docker run \
   -it \
   -e HF_HOME=/workspace/.cache/huggingface \
-  -e HF_TOKEN=$HF_TOKEN \
+  -e HF_TOKEN \
   --net host \
   --rm \
   --runtime nvidia \
@@ -86,6 +90,43 @@ Inside the container, start the policy server:
    The guidance interval applies classifier-free guidance only to denoising
    timesteps in the inclusive range `[960, 1001]`. Omit
    `--guidance-interval` to apply guidance at every denoising step.
+
+By default, the policy server runs with deterministic cuDNN convolution
+selection (`--cudnn-deterministic`, which sets
+`torch.backends.cudnn.deterministic = True` and
+`torch.backends.cudnn.benchmark = False`) so cuDNN convolution selection during
+VAE observation encoding is repeatable across process restarts. `--seed` seeds
+a request RNG that advances on each call by default; pass
+`--deterministic-seed` to reuse `--seed` for every request. Because the server
+compiles with `torch.compile` by default, returning identical action chunks
+across restarts under `--deterministic-seed` also requires keeping a persistent
+TorchInductor cache (`TORCHINDUCTOR_CACHE_DIR`) on the same checkpoint,
+configuration, observation, and hardware/software stack; clearing or rebuilding
+the TorchInductor cache permits fresh compiler autotuning and can change the
+returned actions. Pass `--no-cudnn-deterministic` to opt back into cuDNN
+autotuning.
+
+### Two-rank CFG parallelism
+
+To serve with classifier-free guidance parallelized across two local GPUs, launch
+exactly two processes and pass `--cfg-parallel`. Set `OMP_NUM_THREADS` to the
+number of physical CPU cores available to the job divided by the two local
+ranks. Without an explicit value, `torchrun` defaults each process to one OpenMP
+thread, which can make request preprocessing slower.
+
+For example, on a host where the job has 32 physical CPU cores available:
+
+```bash
+OMP_NUM_THREADS=16 torchrun --nproc-per-node=2 \
+  -m cosmos_framework.scripts.action_policy_server_robolab \
+  --cfg-parallel \
+  --port 8000
+```
+
+Use cores assigned to the job rather than the host-wide CPU count when running
+inside a container, CPU set, or scheduler allocation. The ratio is a starting
+point; benchmark a few nearby values if CPU preprocessing is important to
+end-to-end latency.
 
 ## Simulation Client
 

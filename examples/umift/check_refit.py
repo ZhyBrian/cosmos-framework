@@ -18,7 +18,7 @@ def main() -> None:
     import yaml
     from cosmos_framework.configs.toml_config.sft_config import load_experiment_from_toml
     from cosmos_framework.data.generator.action.datasets.umift_zarr_dataset import UMIFTZarrIterableDataset
-    from cosmos_framework.utils.serialization import to_yaml
+    from cosmos_framework.runtime.serialization import to_yaml
     from examples.umift.preflight import assert_edge_fd_config
 
     configs = [load_experiment_from_toml(f"examples/toml/sft_config/{name}.toml") for name in

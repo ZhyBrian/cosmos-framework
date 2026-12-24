@@ -14,26 +14,30 @@ def main():
     import torch.distributed as dist
     import numpy as np
     from cosmos_framework.configs.toml_config.sft_config import load_experiment_from_toml
-    from cosmos_framework.utils import distributed, misc
-    from cosmos_framework.utils.context_managers import data_loader_init, distributed_init, model_init
+    from cosmos_framework.parallelism import context as distributed
+    from cosmos_framework.runtime import device as misc
+    from cosmos_framework.runtime.launch import init_runtime
+    from cosmos_framework.runtime.launch.context_managers import data_loader_init, distributed_init, model_init
     from cosmos_framework.utils.lazy_config import instantiate
     from examples.umift.probe_loss import reset_probe_rng, tensor_tree_sha256, _first_int
     cfg = load_experiment_from_toml('examples/toml/sft_config/action_fd_umift_edge_rgbd_d1.toml',
                                    extra_overrides=['job.name=d1_calibration'])
+    with distributed_init(): distributed.init()
+    if dist.get_world_size() != 4: raise ValueError('four A40 ranks required')
     cfg.validate(); cfg.freeze()
+    init_runtime(cfg)
     trainer = cfg.trainer.type(cfg)
     keys, source = trainer.checkpointer.keys_to_resume_during_load()
     if source is None or not source.warm_start or set(keys) != {'model'}:
         raise ValueError('calibration requires model-only E3 warmstart')
-    with distributed_init(): distributed.init()
-    if dist.get_world_size() != 4: raise ValueError('four A40 ranks required')
     rank = dist.get_rank()
     with model_init(): model = instantiate(cfg.model)
     with data_loader_init(): loader = instantiate(cfg.dataloader_train)
+    executor = instantiate(cfg.executor, pipeline=model)
     model = model.to('cuda', memory_format=cfg.trainer.memory_format)
-    model.on_train_start(cfg.trainer.memory_format)
+    executor.on_train_start(cfg.trainer.memory_format)
     trainer.checkpointer.load(model)
-    optimizer, scheduler = model.init_optimizer_scheduler(cfg.optimizer, cfg.scheduler)
+    optimizer, scheduler = executor.init_optimizer_scheduler(cfg.optimizer, cfg.scheduler)
     params = [p for opt in optimizer.optimizers for group in opt.param_groups for p in group['params']]
     loader.set_start_iteration(0); iterator = iter(loader); model.train()
     rows = []
@@ -51,8 +55,8 @@ def main():
         for pass_index, weight in enumerate((0.0, 1.0)):
             optimizer.zero_grad(set_to_none=True)
             reset_probe_rng(draw, rank)
-            model.depth_aux_weight = weight
-            output, loss = model.training_step(batch, draw)
+            executor.depth_aux_weight = weight
+            output, loss = executor.training_step(batch, draw)
             identity = tensor_tree_sha256([output['x0'],output['xt'],output['sigma']])
             if pass_index == 0: first_identity = identity
             else: synchronized_check(identity == first_identity, 'calibration paired latent/noise mismatch')

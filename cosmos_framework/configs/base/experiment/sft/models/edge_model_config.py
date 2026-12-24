@@ -14,7 +14,7 @@ the Nano baseline except the Cosmos3-Edge deltas sourced verbatim from
 ``inference/configs/model/Cosmos3-Edge.yaml``:
   * ``vlm_config`` swapped from the Qwen3-VL backbone to the Nemotron-3 Dense VL
     backbone (``Nemotron3DenseVLTextForCausalLM`` / ``Nemotron3DenseVLMoTConfig``,
-    ``Nemotron-2B-Dense-VL.json``, ``nvidia/Cosmos3-Edge-Reasoner``,
+    ``Nemotron-2B-Dense-VL.json``, ``nvidia/Cosmos3-Edge``,
     ``build_processor_lazy(repository="nvidia/Cosmos3-Edge")`` tokenizer,
     ``qk_norm_for_text=False``, ``include_visual=None``, ``layer_module=None``).
   * ``resolution`` ``"720"`` -> ``"480"`` (Edge native inference res).
@@ -23,12 +23,12 @@ the Nano baseline except the Cosmos3-Edge deltas sourced verbatim from
     delta (dataclass-supported keys only).
 """
 
+from importlib.resources import files
+
 from cosmos_framework.configs.base.defaults.reasoner import create_vlm_config
-from cosmos_framework.data.generator.processors import build_processor_lazy
-from cosmos_framework.model.generator.mot.unified_mot import (
-    Nemotron3DenseVLMoTConfig,
-    Nemotron3DenseVLTextForCausalLM,
-)
+from cosmos_framework.data.reasoner.processors.factory import build_processor_lazy
+from cosmos_framework.model.mot.nemotron import Nemotron3DenseVLTextForCausalLM
+from cosmos_framework.model.mot.unified_mot import Nemotron3DenseVLMoTConfig
 from cosmos_framework.utils.lazy_config import LazyCall as L
 
 EDGE_MODEL_CONFIG = dict(
@@ -138,25 +138,22 @@ EDGE_MODEL_CONFIG = dict(
     vlm_config=dict(
         # Top-level VLMConfig fields (Cosmos3-Edge.yaml vlm_config.*):
         layer_module=None,  # Edge.yaml vlm_config.layer_module: null (nano="Qwen2MoTDecoderLayer")
-        model_name="nvidia/Cosmos3-Edge-Reasoner",
+        model_name="nvidia/Cosmos3-Edge",
         tie_word_embeddings=False,
         use_system_prompt=False,
         # Edge.yaml sets vlm_config.qk_norm=False; VLMConfig.qk_norm already defaults
         # to False (nano omits it too), so it is intentionally left unset.
         pretrained_weights=dict(
             enabled=False,  # SFT loads from the DCP, not the HF backbone
-            backbone_path=(
-                "s3://bucket/cosmos3/pretrained/huggingface/nvidia/Cosmos3-Edge-Reasoner-590c1c0/"
-            ),  # kept for parity, unused while enabled=False
+            backbone_path=("hf://nvidia/Cosmos3-Edge"),  # kept for parity, unused while enabled=False
             credentials_path="",
             enable_gcs_patch_in_boto3=True,
         ),
         model_instance=L(Nemotron3DenseVLTextForCausalLM)(
             config=L(create_vlm_config)(
                 base_config=L(Nemotron3DenseVLMoTConfig.from_json_file)(
-                    json_file=(
-                        "cosmos_framework/model/generator/reasoner/nemotron_3_dense_vl/configs/"
-                        "Nemotron-2B-Dense-VL.json"
+                    json_file=str(
+                        files("cosmos_framework.model.reasoner.nemotron") / "configs" / "Nemotron-2B-Dense-VL.json"
                     ),
                 ),
                 freeze_und=False,
@@ -169,7 +166,10 @@ EDGE_MODEL_CONFIG = dict(
         ),
         tokenizer=L(build_processor_lazy)(
             repository="nvidia/Cosmos3-Edge",
-            revision="main",
+            # Pin the public release used to build the matching DCP checkpoint.
+            # A symbolic ``main`` forces Hugging Face's CLI to contact the Hub
+            # even when the exact snapshot is already staged for an offline job.
+            revision="2a00e87e9976dc3ed5533dd18caf4cdbc3a1bcb2",
         ),
     ),
 )

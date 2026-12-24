@@ -329,7 +329,7 @@ def test_packing_resume_replaces_prewarm_buffer_and_old_iterator_without_global_
                 yield self.buffers[0].popleft()
             yield from self.dataloaders[0]
 
-    joint_module = types.ModuleType("cosmos_framework.data.generator.joint_dataloader")
+    joint_module = types.ModuleType("cosmos_framework.datasets.generator.joint_dataloader")
     joint_module.PackingDataLoader = PrewarmingPackingDataLoader
     monkeypatch.setitem(sys.modules, joint_module.__name__, joint_module)
     packing = get_umift_packing_dataloader(dataloader=RankLoader(), max_samples_per_batch=1)

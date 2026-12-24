@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: OpenMDW-1.1
+
+# Settings for the skill-eval CI matrix (.github/scripts/skill_eval/run_matrix.py).
+# Deliberately flat YAML: the orchestrator parses it without PyYAML, so only
+# `key: value` scalars and `key: [a, b]` lists are allowed (no nesting).
+#
+# Which skills run is NOT listed here: the orchestrator detects every `.agents/skills/<name>/`
+# the PR touches and evaluates the ones that have an `eval/eval.config` at the PR head. The
+# cosmos3-ci-smoke canary (.github/scripts/skill_eval/cosmos3-ci-smoke) runs first, but only when asked
+# for: trigger argument `with-smoke` (canary + skills) or `smoke-only` (canary alone). Optional keys:
+#   smoke: true|false                   # canary on every full run / never (beats `with-smoke`); unset = on request
+#   skills: [cosmos3-quantization]    # explicit override: run exactly these, skip detection
+
+backends: [claude, codex, cursor, opencode]
+# Where the cell jobs run. Every cell job's runs-on = runner_labels; a cell of a backend listed in serial_backends
+# also gets serial_runner_label, which exactly one runner carries, so those cells queue there and run one at a time.
+# Switched off: the pinning existed for cursor while that backend ran Composer 2.5 (2026-10-26: 2 of 7 concurrent cursor
+# cells died with `[resource_exhausted]`). With Claude Sonnet 5.5 as the cursor model (image >= v20261102) the 11 cursor
+# cells ran four at a time on 2026-10-29 without a rejection, and since evaluator 0.3.3 a `RetriableError` exit is
+# retried by the cell itself. To pin again: `serial_backends: [cursor]` (the label `cursor-serial` is still on one runner).
+# Without the keys the orchestrator's defaults apply (they pin cursor), so the empty list is set explicitly.
+runner_labels: [self-hosted, cosmos-skill-eval, h100]
+serial_backends: []
+serial_runner_label: cursor-serial
+# A case that asks for more than one GPU (its own `gpus` in eval.config, else the skill's top-level `gpus`; for example
+# four-GPU native inference) can run only on a node that has them. Its cell jobs also get this label; today the one
+# four-GPU runner is the runner that carries `cursor-serial`, so that label is reused here. Without the key such cells
+# may land on a one-GPU node and fail at container start. The one-GPU cases of the same skill run on any runner.
+# Needs an evaluator image >= v20261113 (evaluator 0.3.5 reads a case's own `gpus`).
+multi_gpu_runner_label: cursor-serial
+# Evaluator image. >= v20261101: evaluator 0.3.3 — a Cursor CLI exit on `RetriableError: [<status>]` (the service rejecting
+# the session after its own resume attempts) is a transient model_api failure that the cell retries once after
+# COSMOS_EVAL_RETRY_BACKOFF_S (120 s) instead of consuming a three-strikes attempt.
+# Evaluator image. >= v20261031: the inference key is no longer baked — CI passes the `COSMOS_SKILL_EVAL_NVIDIA_API_KEY`
+# repository secret (the cell jobs export it as NVIDIA_API_KEY and the launcher forwards it into the container; the
+# container exits 2 without it); local runs pass it via the env file (~/cosmos-skill-eval.env) or `-e NVIDIA_API_KEY=…`.
+# >= v20261030: evaluator 0.3.1 (apply_patch shim for codex, ownership-free snapshot copy, ownership-aware
+# first_attempt, honest post-report reasons); >= v20261028: status taxonomy v2 (NO-REPORT / ERROR statuses, status_reason, first_attempt),
+# arm auto-retry on model-gateway errors, instruction handed over via file; >= v20261027: read-only docker
+# socket mounts. The orchestrator's statuses, cache rule and group anchoring assume >= v20261028.
+# CI replaces these placeholders with the Actions variable COSMOS_SKILL_EVAL_IMAGE
+# and the masked secret COSMOS_SKILL_EVAL_DASHBOARD on self-hosted steps only.
+# Export the same names in your shell for a local run.
+image: cosmos-skill-eval:set-COSMOS_SKILL_EVAL_IMAGE
+dashboard: https://set-COSMOS_SKILL_EVAL_DASHBOARD.invalid
+launcher: ~/cosmos-skill-eval-src/scripts/cosmos-skill-eval
+env_file: ~/cosmos-skill-eval.env       # used only if it exists on the runner
+codex_model: openai/openai/gpt-6-astra
+# Pin the validated Cursor route explicitly and include the model in cache decisions.
+cursor_model: cursor/cursor-grok-4.6-high
+workdir: ~/ci-skill-eval
+# Runner health gate (see .github/scripts/skill_eval/README.md, "Runner health"): the check runs before every
+# cell; when it fails the repair runs once and the check is repeated. A cell whose launcher died on a docker
+# socket error is retried once; if the check still fails the run stops with exit 1 and the remaining cells
+# are marked "not run" in the comment.
+docker_check: docker info
+docker_repair: sudo -n chgrp docker /run/docker.sock

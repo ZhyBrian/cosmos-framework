@@ -9,14 +9,58 @@ on:
   # Allow the GPU workflows to gate on this as a reusable workflow so their
   # (single, expensive) self-hosted runner only runs after lint passes.
   workflow_call:
+permissions:
+  contents: read
+  pull-requests: read
 jobs:
   pre-commit:
     runs-on: ubuntu-latest
     steps:
+      - name: Authorize PR CI
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 5
+        uses: NVIDIA/cosmos-framework/.github/actions/authorize-ci@ad054f0e71c57532610bccfc334d7977c204da76
       - uses: actions/checkout@v6
         with:
           lfs: true
       - uses: actions/setup-python@v6
+        with:
+          python-version-file: .python-version
       - uses: astral-sh/setup-uv@v7
+        with:
+          # Keep in step with [tool.uv].constraint-dependencies in pyproject.toml.
+          version: "0.11.29"
       - run: uvx pre-commit@4.5.1 run -a -c ci/.pre-commit-config-base.yaml
       - run: uvx pre-commit@4.5.1 run -a
+      - name: Verify license audit fixes
+        run: |
+          python ci/check_removed_license_dependencies.py
+          python ci/check_spdx_and_licenses.py
+          python ci/check_public_hygiene.py
+          python ci/check_docs_and_imports.py
+          python -m unittest discover -s ci -p '*_test.py' -v
+          uv build --no-sources --out-dir "$RUNNER_TEMP/license-dist/framework"
+          python ci/check_license_artifacts.py . "$RUNNER_TEMP/license-dist/framework"
+          uv build --no-sources --out-dir "$RUNNER_TEMP/license-dist/ludus" packages/ludus-renderer
+          python ci/check_license_artifacts.py packages/ludus-renderer "$RUNNER_TEMP/license-dist/ludus"
+          uv build --no-sources --out-dir "$RUNNER_TEMP/license-dist/transformers-cosmos3" packages/transformers-cosmos3
+          python ci/check_license_artifacts.py packages/transformers-cosmos3 "$RUNNER_TEMP/license-dist/transformers-cosmos3"
+          uv build --no-sources --out-dir "$RUNNER_TEMP/license-dist/vllm-cosmos3" packages/vllm-cosmos3
+          python ci/check_license_artifacts.py packages/vllm-cosmos3 "$RUNNER_TEMP/license-dist/vllm-cosmos3"
+      - name: Check NVIDIA/cosmos main skills against the framework checkout
+        run: |
+          GIT_LFS_SKIP_SMUDGE=1 git clone --branch main --filter=blob:none --depth 1 https://github.com/NVIDIA/cosmos.git "$RUNNER_TEMP/nvidia-cosmos"
+          git -C "$RUNNER_TEMP/nvidia-cosmos" rev-parse HEAD
+          python ci/check_docs_and_imports.py --external-skills-dir "$RUNNER_TEMP/nvidia-cosmos/skills"
+      - name: Verify Ludus is excluded from the Docker build context
+        run: |
+          image_root="$RUNNER_TEMP/license-image-context"
+          docker buildx build --file - --output "type=local,dest=$image_root" . <<'DOCKERFILE'
+          FROM scratch
+          COPY packages/ /packages/
+          DOCKERFILE
+          test -f "$image_root/packages/transformers-cosmos3/pyproject.toml"
+          if test -e "$image_root/packages/ludus-renderer"; then
+            echo "Ludus must be excluded from the Framework Docker build context." >&2
+            exit 1
+          fi

@@ -26,7 +26,7 @@ from cosmos_framework.data.generator.action.datasets.robocasa_lerobot_dataset im
     DEFAULT_ALL_ATOMIC_TASKS,
     RoboCasaLeRobotDataset,
 )
-from cosmos_framework.data.generator.action.utils.transforms import ActionTransformPipeline
+from cosmos_framework.datasets.generator.action.utils.transforms import ActionTransformPipeline
 
 
 class ActionSFTDataset(Dataset):
@@ -107,6 +107,7 @@ def get_action_droid_sft_dataset(
     jitter_after_compose: bool = False,
     use_filter_dict: bool = False,
     filter_dict_path: str | None = None,
+    filter_dict_source_prefix: str = "",
     resolution: str | int = "256",
     max_action_dim: int = 64,
     tokenizer_config: dict | None = None,
@@ -133,10 +134,11 @@ def get_action_droid_sft_dataset(
         mode=mode,
         use_state=use_state,
         action_normalization=action_normalization,
-        use_image_augmentation=use_image_augmentation,  # i4: bundles random-crop+resize+ColorJitter
+        use_image_augmentation=use_image_augmentation,  # upstream: bundles random-crop+resize+ColorJitter
         jitter_after_compose=jitter_after_compose,
         use_filter_dict=use_filter_dict,
         filter_dict_path=filter_dict_path,
+        filter_dict_source_prefix=filter_dict_source_prefix,
         use_success_only=use_success_only,
     )
     dataset: Dataset = DROIDLeRobotDataset(root=root, **shard_kwargs)
@@ -172,6 +174,7 @@ def get_action_droid_merged_lerobot_sft_dataset(
     jitter_after_compose: bool = False,
     use_filter_dict: bool = False,
     filter_dict_path: str | None = None,
+    filter_dict_source_prefix: str = "",
     resolution: str | int = "480",
     max_action_dim: int = 64,
     tokenizer_config: dict | None = None,
@@ -199,6 +202,7 @@ def get_action_droid_merged_lerobot_sft_dataset(
         jitter_after_compose=jitter_after_compose,
         use_filter_dict=use_filter_dict,
         filter_dict_path=filter_dict_path,
+        filter_dict_source_prefix=filter_dict_source_prefix,
         split=split,
         use_success_only=use_success_only,
     )
@@ -302,6 +306,7 @@ def get_action_robocasa_sft_dataset(
         return ActionIterableShuffleDataset(sft, seed=episode_shuffle_seed)
     return sft
 
+
 def get_action_libero_sft_dataset(
     *,
     root: str,
@@ -330,7 +335,7 @@ def get_action_libero_sft_dataset(
     iterable_shuffle: bool = False,
     episode_shuffle_seed: int = 42,
 ) -> Dataset:
-    """Build the LIBERO action-policy SFT dataset (GA reproduction defaults).
+    """Build the LIBERO action-policy SFT dataset (release reproduction defaults).
 
     Feeds ``LIBEROLeRobotDataset`` (frame-wise-relative rot6d actions,
     ``quantile_rot``-normalized, concat_view third-person + wrist at 256x256 each

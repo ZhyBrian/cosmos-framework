@@ -6,6 +6,7 @@ import pytest
 
 from examples.umift.infer import (
     E0_OVERFIT_STARTS,
+    EdgeFDInference,
     _window_id,
     _structure_runtime_configs,
     condition_only_video,
@@ -358,3 +359,15 @@ def test_rank_manifest_merge_rejects_two_ids_for_same_window_index() -> None:
             {"window_index": 0, "seed_index": 0, "window_id": "w0"},
             {"window_index": 0, "seed_index": 1, "window_id": "other"},
         ]}])
+
+
+def test_edge_inference_uses_executor_for_sampling_and_pipeline_for_decode() -> None:
+    pipeline = SimpleNamespace(decode=lambda z: z + 2, parallel_dims=object())
+    executor = SimpleNamespace(pipeline=pipeline, generate_samples_from_batch=lambda batch: batch * 3)
+    model = EdgeFDInference(SimpleNamespace(model=pipeline, executor=executor))
+    assert model.decode(model.generate_samples_from_batch(4)) == 14
+    assert model.parallel_dims is pipeline.parallel_dims
+    assert not hasattr(pipeline, "generate_samples_from_batch")
+    executor.pipeline = object()
+    with pytest.raises(ValueError, match="executor"):
+        EdgeFDInference(SimpleNamespace(model=pipeline, executor=executor))

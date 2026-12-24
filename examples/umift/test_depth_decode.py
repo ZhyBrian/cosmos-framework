@@ -1,40 +1,12 @@
 #!/usr/bin/env python3
 """CPU-only contract tests for the differentiable Wan depth decode path."""
 
-import sys
-import types
 import unittest
-from pathlib import Path
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-
-# These dependencies are unrelated to VAE decoding and are unavailable in the
-# lightweight CPU test environment.
-log_module = types.ModuleType("cosmos_framework.utils.log")
-log_module.info = lambda *args, **kwargs: None
-sys.modules.setdefault("cosmos_framework.utils.log", log_module)
-
-distributed_module = types.ModuleType("cosmos_framework.utils.distributed")
-distributed_module.get_rank = lambda: 0
-distributed_module.sync_model_states = lambda module: module
-sys.modules.setdefault("cosmos_framework.utils.distributed", distributed_module)
-
-easy_io_module = types.ModuleType("cosmos_framework.utils.easy_io")
-easy_io_module.easy_io = object()
-sys.modules.setdefault("cosmos_framework.utils.easy_io", easy_io_module)
-
-interface_module = types.ModuleType("cosmos_framework.model.generator.tokenizers.interface")
-interface_module.VideoTokenizerInterface = object
-sys.modules.setdefault("cosmos_framework.model.generator.tokenizers.interface", interface_module)
-
-from cosmos_framework.model.generator.tokenizers.wan2pt2_vae_4x16x16 import (  # noqa: E402
-    Wan2pt2VAEInterface,
-    WanVAE,
-    WanVAE_,
-)
+from cosmos_framework.model.tokenizer.visual.wan_vae.adapters import Wan2pt2Codec, Wan2pt2Decoder
+from cosmos_framework.model.tokenizer.visual.wan_vae.wan2pt2 import WanVAE_
 
 
 class _RecordingDecoder(torch.nn.Module):
@@ -99,7 +71,7 @@ class DifferentiableWanDecodeTest(unittest.TestCase):
                 self.received_dtype = latent.dtype
                 return latent * scale[1].view(1, 1, 1, 1, 1)
 
-        wrapper = WanVAE.__new__(WanVAE)
+        wrapper = Wan2pt2Codec.__new__(Wan2pt2Codec)
         wrapper.dtype = torch.float64
         wrapper.scale = (torch.zeros(1, dtype=torch.float64), torch.full((1,), 2.0, dtype=torch.float64))
         wrapper.model = InnerModel()
@@ -113,7 +85,7 @@ class DifferentiableWanDecodeTest(unittest.TestCase):
         self.assertEqual(latent.grad.item(), 2.0)
 
     def test_interface_rejects_decoder_override_and_cached_scope(self):
-        interface = Wan2pt2VAEInterface.__new__(Wan2pt2VAEInterface)
+        interface = Wan2pt2Decoder.__new__(Wan2pt2Decoder)
         interface.model = object()
         interface._decoder_override = object()
         interface._keep_decoder_cache = False
@@ -132,7 +104,7 @@ class DifferentiableWanDecodeTest(unittest.TestCase):
             def decode_with_grad(self, latent):
                 return latent.square()
 
-        interface = Wan2pt2VAEInterface.__new__(Wan2pt2VAEInterface)
+        interface = Wan2pt2Decoder.__new__(Wan2pt2Decoder)
         interface.model = NativeWan()
         interface._decoder_override = None
         interface._keep_decoder_cache = False

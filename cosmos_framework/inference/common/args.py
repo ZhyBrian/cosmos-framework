@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: OpenMDW-1.1
 
 import contextlib
+import contextvars
 import glob
 import hashlib
 import itertools
@@ -11,6 +12,8 @@ import random
 import re
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import (
@@ -33,11 +36,11 @@ from omegaconf import OmegaConf
 from typing_extensions import Self, assert_never
 from tyro.conf import Suppress
 
+from cosmos_framework.configs.base.config import Config
 from cosmos_framework.inference.common.config import deserialize_config_dict, structure_config, unstructure_config
 from cosmos_framework.inference.common.init import is_rank0 as is_rank0
 from cosmos_framework.inference.common.public_model_config import load_model_config_from_hf_config
 from cosmos_framework.utils.checkpoint_db import CheckpointDirHf
-from cosmos_framework.utils.config import Config
 from cosmos_framework.utils.flags import TRAINING, StrEnum
 
 if TYPE_CHECKING:
@@ -95,8 +98,37 @@ def _download_file_url(url: str, path: Path):
     raise RuntimeError(f"Failed to download {url} after {_DOWNLOAD_MAX_ATTEMPTS} attempt(s)") from last_exc
 
 
+_HF_HOST = "huggingface.co"
+
+
+def _is_hf_url(url: str) -> bool:
+    """Whether ``url`` points at a Hugging Face host (exact host or subdomain, not a substring match)."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    return host == _HF_HOST or host.endswith(f".{_HF_HOST}")
+
+
+def _may_send_hf_token(url: str) -> bool:
+    """Whether the Hugging Face token may be sent to ``url`` (https and a Hugging Face host)."""
+    return urllib.parse.urlsplit(url).scheme == "https" and _is_hf_url(url)
+
+
+class _HFRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Drop the token on redirects that leave Hugging Face or https (e.g. presigned CDN URLs need no token)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # ``newurl`` is already absolute here: ``http_error_302`` joins it with the original URL.
+        if new_req is not None and not _may_send_hf_token(newurl):
+            new_req.remove_header("Authorization")
+        return new_req
+
+
 def _download_file_url_once(url: str, path: Path):
-    if "huggingface.co" in url:
+    if _is_hf_url(url):
+        parts = urllib.parse.urlsplit(url)
+        if parts.scheme == "http":
+            # Hugging Face redirects http to https anyway; upgrading first lets the token go over https only.
+            url = parts._replace(scheme="https").geturl()
         _download_file_hf(url, path)
     else:
         import obstore
@@ -110,20 +142,20 @@ def _download_file_url_once(url: str, path: Path):
 
 
 def _download_file_hf(url: str, path: Path):
-    """Download from HuggingFace with token auth."""
-    import urllib.request
-
+    """Download from HuggingFace, sending the token only to Hugging Face hosts over https."""
     url = url.replace("/blob/", "/resolve/")
     headers: dict[str, str] = {}
-    token = os.environ.get("HF_TOKEN")
-    if not token:
-        token_path = Path.home() / ".cache" / "huggingface" / "token"
-        if token_path.is_file():
-            token = token_path.read_text().strip()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    if _may_send_hf_token(url):
+        token = os.environ.get("HF_TOKEN")
+        if not token:
+            token_path = Path.home() / ".cache" / "huggingface" / "token"
+            if token_path.is_file():
+                token = token_path.read_text().strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req) as resp, path.open("wb") as f:
+    # Replaces the default redirect handler.
+    with urllib.request.build_opener(_HFRedirectHandler).open(req) as resp, path.open("wb") as f:
         while chunk := resp.read(8192):
             f.write(chunk)
 
@@ -392,6 +424,26 @@ def _validate_config_file(v: str) -> str:
 ConfigFile = Annotated[str, pydantic.AfterValidator(_validate_config_file)]
 
 
+def _normalize_dotlist_overrides(overrides: list[str]) -> list[str]:
+    """Normalize Tyro list-string dotlist overrides.
+
+    Tyro parses ``--experiment-overrides "[a=b]"`` as a single string that
+    still includes the brackets. Convert that documented form to the dotlist
+    entries OmegaConf expects.
+    """
+    normalized = []
+    for override_str in overrides:
+        stripped = override_str.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            parsed = OmegaConf.create(stripped)
+            if not isinstance(parsed, omegaconf.ListConfig):
+                raise ValueError(f"Expected bracketed experiment override list, got {override_str!r}")
+            normalized.extend(str(item) for item in parsed)
+        else:
+            normalized.append(override_str)
+    return normalized
+
+
 class ConfigArgs(ArgsBase):
     config_file: ConfigFile
     config_file_type: ConfigFileType
@@ -402,12 +454,13 @@ class ConfigArgs(ArgsBase):
         """Load Hydra config."""
         from cosmos_framework.inference.common.config import load_config
 
+        experiment_overrides = _normalize_dotlist_overrides(self.experiment_overrides)
         match self.config_file_type:
             case ConfigFileType.MODULE:
-                return load_config(self.config_file, self.experiment, overrides=self.experiment_overrides)
+                return load_config(self.config_file, self.experiment, overrides=experiment_overrides)
             case ConfigFileType.YAML | ConfigFileType.JSON:
                 config_dict = deserialize_config_dict(Path(self.config_file))
-                overrides_omegaconf = OmegaConf.from_dotlist(self.experiment_overrides)
+                overrides_omegaconf = OmegaConf.from_dotlist(experiment_overrides)
                 config_omegaconf = OmegaConf.merge(config_dict, overrides_omegaconf)
                 config = structure_config(config_omegaconf)
                 assert isinstance(config, Config)
@@ -434,7 +487,8 @@ class ConfigArgs(ArgsBase):
                         f"architecture: {self.config_file}. Pass '--config-file' with a Cosmos3 model config "
                         f"(e.g. one of 'cosmos_framework/inference/configs/model/*.yaml')."
                     )
-                overrides_omegaconf = OmegaConf.from_dotlist(self.experiment_overrides)
+                experiment_overrides = _normalize_dotlist_overrides(self.experiment_overrides)
+                overrides_omegaconf = OmegaConf.from_dotlist(experiment_overrides)
                 config_dict = OmegaConf.to_container(OmegaConf.merge(config_dict, overrides_omegaconf), resolve=False)
                 assert isinstance(config_dict, dict)
                 return load_model_config_from_hf_config(config_dict)
@@ -462,6 +516,7 @@ class ConfigOverrides(OverridesBase):
     """Hydra experiment overrides."""
 
     def _build_config(self) -> None:
+        self.experiment_overrides = _normalize_dotlist_overrides(self.experiment_overrides)
         self.config_file_type = ConfigFileType.from_path(self.config_file)
 
     def build_config(self) -> ConfigArgs:
@@ -482,8 +537,7 @@ class CheckpointType(StrEnum):
         transformer_path = path / "transformer"
         has_root_hf_weights = any(path.glob("*.safetensors")) or any(path.glob("*.safetensors.index.json"))
         has_diffusers_hf_weights = (path / "model_index.json").is_file() and (
-            any(transformer_path.glob("*.safetensors"))
-            or any(transformer_path.glob("*.safetensors.index.json"))
+            any(transformer_path.glob("*.safetensors")) or any(transformer_path.glob("*.safetensors.index.json"))
         )
         has_hf_weights = has_root_hf_weights or has_diffusers_hf_weights
         if has_hf_weights:
@@ -513,8 +567,8 @@ class CheckpointConfig(pydantic.BaseModel):
 
     config_file: ConfigFile
     """Path to config file."""
-    s3_uri: str
-    """Checkpoint S3 URI."""
+    s3_uri: str = ""
+    """Optional operator-supplied checkpoint S3 URI."""
     hf: CheckpointDirHf
     """Config for checkpoint on Hugging Face."""
 
@@ -655,6 +709,7 @@ class CheckpointOverrides(ConfigOverrides):
         )
 
     def _build_checkpoint(self, checkpoints: dict[str, CheckpointConfig]):
+        self.experiment_overrides = _normalize_dotlist_overrides(self.experiment_overrides)
         # Detect checkpoint type
         if self.checkpoint_path in checkpoints:
             self.checkpoint_type = CheckpointType.HF
@@ -720,21 +775,36 @@ class CheckpointOverrides(ConfigOverrides):
 
 ParallelismPreset = Literal["throughput", "latency"]
 CfgpSize = Annotated[int, pydantic.Field(ge=1, le=2)]
+AttentionIOLayout = Literal["sequence_sharded", "replicated"]
 CompiledRegion = Literal["all", "language"]
+CudaGraphScope = Literal["block", "forward"]
+ARPostSaturationMode = Literal[
+    "default",
+    "static-compile",
+    "cuda-graph",
+]
 
 # Low-precision quantization method to apply to the model at load time.
-# One of ``mxfp8`` / ``nvfp4``, or ``None`` (default) to disable.
+# One of ``mxfp8`` / ``nvfp4`` / ``fp8``, or ``None`` (default) to disable.
 # Routed to the VFM model loader, which selects an FSDP-compatible
 # (module-swap) path when sharded (``dp_shard_size > 1``) and an in-place
-# path when replicated (``dp_shard_size == 1``). Note ``mxfp8`` / ``nvfp4``
-# are only supported on the replicated path.
-QuantizationMethod = Literal["mxfp8", "nvfp4"]
+# path when replicated (``dp_shard_size == 1``). All methods are only
+# supported on the replicated path. ``mxfp8`` / ``nvfp4`` require Blackwell
+# (sm_100); ``fp8`` (e4m3 dynamic-activation + fp8-weight) also runs on
+# Hopper (sm_90) and Ada (sm_89).
+QuantizationMethod = Literal["mxfp8", "nvfp4", "fp8"]
+
+# Scaling granularity for the ``fp8`` method: ``per_row`` (rowwise scales,
+# better accuracy) or ``per_tensor`` (single scale per tensor, slightly
+# faster). Ignored by ``mxfp8`` / ``nvfp4``, which use fixed block-scaled formats.
+QuantizationGranularity = Literal["per_row", "per_tensor"]
 
 
 class QuantizationArgs(ArgsBase):
     """Low-precision quantization arguments applied to the model at load time."""
 
     quantization_method: QuantizationMethod | None
+    quantization_fp8_granularity: QuantizationGranularity
     quantization_include_regex: list[str]
     quantization_exclude_regex: list[str]
     mixed_precision_first_steps: int
@@ -745,11 +815,16 @@ class QuantizationArgs(ArgsBase):
 
 class QuantizationOverrides(OverridesBase):
     quantization_method: QuantizationMethod | None = None
-    """Quantization method (``mxfp8`` / ``nvfp4``), or ``None`` to disable.
+    """Quantization method (``mxfp8`` / ``nvfp4`` / ``fp8``), or ``None`` to disable.
 
     Post-training quantization (PTQ) is applied in-place to the model at load
-    time. Only supported on Blackwell architectures and when FSDP sharding is disabled.
+    time, only when FSDP sharding is disabled. ``mxfp8`` / ``nvfp4`` require
+    Blackwell architectures; ``fp8`` also runs on Hopper (sm_90) and Ada (sm_89).
     """
+    quantization_fp8_granularity: QuantizationGranularity = "per_row"
+    """Scaling granularity for the ``fp8`` method: ``per_row`` (rowwise, better
+    accuracy) or ``per_tensor`` (single scale, slightly faster). Ignored by
+    ``mxfp8`` / ``nvfp4``."""
     quantization_include_regex: list[str] = ["language_model.model.layers"]
     """Regexes matched against module FQNs; a Linear is quantized only if it matches one (empty = all)."""
     quantization_exclude_regex: list[str] = pydantic.Field(default_factory=list)
@@ -780,12 +855,17 @@ class ParallelismArgs(ArgsBase):
     dp_shard_size: pydantic.PositiveInt
     tp_size: pydantic.PositiveInt
     cp_size: pydantic.PositiveInt
+    attention_io_layout: AttentionIOLayout
     cfgp_size: CfgpSize
     use_torch_compile: bool
     use_cuda_graphs: bool
+    cuda_graph_scope: CudaGraphScope
     compiled_region: CompiledRegion
     compile_dynamic: bool
+    ar_post_saturation_mode: ARPostSaturationMode
     use_separate_pipeline_vision_decode_gpu: bool
+    use_vae_encode_compile: bool
+    use_vae_decode_compile: bool
 
     @property
     def world_size(self) -> int:
@@ -812,6 +892,16 @@ class ParallelismOverrides(OverridesBase):
     """Tensor parallel size."""
     cp_size: pydantic.NonNegativeInt = 1
     """Context parallel size."""
+    attention_io_layout: AttentionIOLayout = "sequence_sharded"
+    """Tensor layout at the attention boundary under context parallelism.
+
+    Both layouts can execute the attention kernel with head-sharded Q/K/V.
+    ``sequence_sharded`` keeps surrounding projections/MLP on sequence shards
+    and uses Ulysses-style all-to-all before and after attention.
+    ``replicated`` keeps current-frame hidden states replicated, slices local
+    heads directly before attention, then reduces/gathers attention output so
+    surrounding ops see replicated hidden states.
+    """
     cfgp_size: CfgpSize | Literal[0] = 1
     """CFG (Classifier Free Guidance) parallel size.
 
@@ -823,6 +913,9 @@ class ParallelismOverrides(OverridesBase):
     """Whether to use torch compile."""
     use_cuda_graphs: bool = True
     """Whether to use CUDA graphs."""
+    cuda_graph_scope: CudaGraphScope = "block"
+    """CUDA-graph granularity for AR inference: "block" = one inductor CUDA-graph tree per decoder
+    block; "forward" = one explicit graph per whole AR forward (static-shape KV path)."""
     compiled_region: CompiledRegion = "all"
     """Torch compile region."""
     compile_dynamic: bool = True
@@ -833,10 +926,35 @@ class ParallelismOverrides(OverridesBase):
     kernels when the shapes are stable (e.g. single-prompt AR inference), at
     the cost of a recompile on shape change.
     """
+    ar_post_saturation_mode: ARPostSaturationMode = "default"
+    """AR inference post-saturation execution mode.
+
+    ``default`` preserves the global ``use_torch_compile`` / ``use_cuda_graphs``
+    behavior. ``static-compile`` keeps that behavior before the rolling KV window
+    saturates, then routes AR decoder layers through a separate static
+    torch.compile path after saturation. ``cuda-graph`` additionally captures
+    coarse full-model denoise and KV-refresh graphs after saturation.
+    """
     use_separate_pipeline_vision_decode_gpu: bool = False
     """Whether to place pipeline vision decode on a spare local GPU when one is available."""
+    use_vae_encode_compile: bool = False
+    """AOT-compile Wan VAE encoder chunks at startup for --resolution and --aspect-ratio.
+
+    Other input shapes fall back to eager encoding. Startup compilation is best amortized
+    over multiple samples in the same process. Independent of --use-torch-compile.
+    """
+    use_vae_decode_compile: bool = False
+    """Statically compile steady-state Wan VAE decoder slices on first use.
+
+    Independent of --use-torch-compile; disabled by default to avoid first-video overhead.
+    """
 
     def _build_parallelism(self, world_size: int | None, local_world_size: int | None, device_memory_bytes: int | None):
+        if self.use_vae_encode_compile and self.use_separate_pipeline_vision_decode_gpu:
+            raise ValueError(
+                "--use-vae-encode-compile binds the encoder to this rank's GPU and cannot be combined with "
+                "--use-separate-pipeline-vision-decode-gpu."
+            )
         if not self.dp_replicate_size:
             self.dp_replicate_size = 1
         if not self.dp_shard_size:
@@ -894,10 +1012,15 @@ class SetupArgs(ABC, CheckpointArgs, ParallelismArgs, QuantizationArgs, Guardrai
     num_iterations: pydantic.PositiveInt
     max_model_len: pydantic.PositiveInt | None
     max_num_seqs: pydantic.PositiveInt | None
+    enable_cpu_offload: bool
+    enable_layerwise_offload: bool
+    prefill_text_kv: bool
+    use_batched_cfg: bool
     diffusion_cache: bool
     diffusion_cache_thresh: float | None
     diffusion_cache_residual_order: int | None
     diffusion_cache_max_consecutive_cached: pydantic.NonNegativeInt | None
+    cudnn_deterministic: bool | None
 
     # Subclass must implement these fields/methods
     # ------------------------------------------------------------
@@ -929,7 +1052,9 @@ class SetupOverrides(ABC, CheckpointOverrides, ParallelismOverrides, Quantizatio
     output_dir: Annotated[ResolvedPath | None, tyro.conf.arg(aliases=("-o",))] = None
     """Output directory."""
     keep_going: bool = False
-    """If True, catch and log errors instead of raising them."""
+    """Continue after per-sample errors. Input preparation failures write a
+    status='error' sample_outputs.json; valid samples in later batches still run.
+    Unexpected runtime/CUDA errors during input preparation remain fatal."""
     skip_invalid_samples: bool = False
     """If True, skip samples whose modality (e.g. action, sound) is not supported by the
     loaded model and emit a ``status='skip'`` output instead of raising. Useful for tests
@@ -950,13 +1075,31 @@ class SetupOverrides(ABC, CheckpointOverrides, ParallelismOverrides, Quantizatio
     max_num_seqs: pydantic.PositiveInt | None = 1
     """Maximum number of sequences per batch.  When set, samples are packed into
     batches by number of sequences."""
+    enable_cpu_offload: bool = False
+    """Swap reasoner/generator blocks through CPU (single GPU, no CUDA graphs).
+    Loads network weights on CPU and prepares text K/V in the first forward. VAE and heads remain resident."""
+    enable_layerwise_offload: bool = False
+    """Stream reasoner/generator layers from pinned CPU memory with asynchronous prefetch.
+    Single GPU, no CUDA graphs or runtime quantization; supports ModelOpt FP8 checkpoints.
+    Mutually exclusive with enable_cpu_offload."""
+    prefill_text_kv: bool = False
+    """Prepare text K/V inside the first forward (single GPU, two-way attention, no CUDA graphs).
+    Enabled automatically by either CPU offload mode."""
+    use_batched_cfg: bool = False
+    """Run conditional and unconditional CFG branches as a single batched forward of
+    size 2N instead of two sequential N-forwards. Disabled by default because
+    long or high-resolution workloads can already saturate the GPU and batching
+    increases peak activation memory. Enable with ``--use-batched-cfg`` for
+    underutilized workloads. It is automatically disabled with a warning when
+    cfg-parallel (``cfgp_size > 1``) is selected."""
     diffusion_cache: bool = False
     """Enable the diffusion-time inference cache.
     Shared inference setup disables the cache by default. The inference CLI enables
     it by default; pass ``--no-diffusion-cache`` to disable it. Caching is based on
     SeaCache: Spectral-Evolution-Aware Cache for Accelerating Diffusion Models
     (https://arxiv.org/abs/2602.18993). Autoregressive and KV-cache generation
-    bypass the cache automatically.
+    bypass the cache automatically. Quantized inference (ModelOpt FP8 checkpoints,
+    ``--quantization-method`` mxfp8/nvfp4/fp8) follows the same cache setting.
     """
     diffusion_cache_thresh: float | None = None
     """Accumulated relative-L1 threshold (``diffusion_cache_thresh``), shared by the
@@ -971,6 +1114,13 @@ class SetupOverrides(ABC, CheckpointOverrides, ParallelismOverrides, Quantizatio
     """Maximum consecutive residual reuses per CFG pathway before forcing a full
     evaluation. ``0`` disables the limit and ``None`` uses the cache default (2).
     Only used when diffusion cache is enabled."""
+    cudnn_deterministic: bool | None = None
+    """Override cuDNN convolution determinism and autotuning during model setup.
+    ``True`` sets ``cudnn.deterministic=True`` and ``cudnn.benchmark=False`` for
+    reproducible kernel selection across process restarts; ``False`` enables
+    cuDNN autotuning (``cudnn.deterministic=False``, ``cudnn.benchmark=True``).
+    ``None`` keeps the loader default (autotuning for HF/frozen-config checkpoints,
+    or the experiment's ``trainer.cudnn`` settings for module-config DCP)."""
 
     def _build_setup(self):
         if self.num_iterations > 1 and not self.benchmark:
@@ -979,6 +1129,12 @@ class SetupOverrides(ABC, CheckpointOverrides, ParallelismOverrides, Quantizatio
     @abstractmethod
     def build_setup(self) -> SetupArgs:
         """Build setup arguments."""
+
+
+# The bidirectional sampler seeds NumPy's RandomState with the sample seed, which accepts only
+# 0..2**32-1; out-of-range seeds used to fail only after the model had loaded.
+MAX_SEED = 2**32 - 1
+Seed = Annotated[int, pydantic.Field(ge=0, le=MAX_SEED)]
 
 
 class SampleArgs(ArgsBase):
@@ -990,9 +1146,19 @@ class SampleArgs(ArgsBase):
 
     name: str
     num_outputs: pydantic.PositiveInt
-    seed: int | None
+    seed: Seed | None
     tensors_file: ResolvedFilePath | None
     pickle_file: ResolvedFilePath | None
+
+    @pydantic.model_validator(mode="after")
+    def _check_expanded_seeds(self) -> Self:
+        # Each extra output uses seed + i, so the last one must stay in range too.
+        if self.seed is not None and self.seed + self.num_outputs - 1 > MAX_SEED:
+            raise ValueError(
+                f"seed={self.seed} with num_outputs={self.num_outputs} gives per-output seeds up to "
+                f"{self.seed + self.num_outputs - 1}, above the maximum {MAX_SEED}."
+            )
+        return self
 
     def get_data(self, *, device: str | int = "cpu") -> dict[str, Any]:
         import pickle
@@ -1022,13 +1188,14 @@ class SampleOverrides(OverridesBase):
     """Name of the sample."""
     num_outputs: Training[Annotated[pydantic.PositiveInt | None, tyro.conf.arg(aliases=("-n",))]] = None
     """Number of outputs to generate per sample."""
-    seed: int | None = None
-    """Seed for the random number generator."""
+    seed: Seed | None = None
+    """Seed for the random number generator (0 to 2**32-1)."""
 
     tensors_file: ResolvedFilePath | None = None
-    """Path to data tensors file."""
+    """Path to a data tensors file, e.g. a debug dump from an earlier run. Not accepted by the Ray server."""
     pickle_file: ResolvedFilePath | None = None
-    """Path to data pickle file."""
+    """Path to a data pickle file, e.g. a debug dump from an earlier run. It is unpickled, so only use files you
+    created. Not accepted by the Ray server."""
 
     @override
     @classmethod
@@ -1047,6 +1214,7 @@ class SampleOverrides(OverridesBase):
                         obj.name = path.stem
                 if obj.name in names:
                     raise ValueError(f"Duplicate name: '{obj.name}'")
+                names.add(obj.name)
                 all_objs.append(obj)
         return all_objs
 
@@ -1064,6 +1232,24 @@ class SampleOverrides(OverridesBase):
         """Build sample arguments."""
 
 
+def sample_output_dir(root: Path, name: str) -> Path:
+    """Keep sample downloads and artifacts within the requested output root.
+
+    ``name`` is a relative POSIX path. Nested names such as ``inference_prompt/episode`` are kept
+    (published SFT validation prompts use them), but absolute paths, ``.``/``..`` and empty
+    components, backslashes and NUL bytes are rejected, and the resolved directory (following any
+    existing symlinks) must stay under ``root``.
+    """
+    if not name or "\\" in name or "\x00" in name or name.startswith("/"):
+        raise ValueError(f"Sample name must be a nonempty relative path, got {name!r}.")
+    if any(part in {"", ".", ".."} for part in name.split("/")):
+        raise ValueError(f"Sample name must not contain empty, '.' or '..' path components, got {name!r}.")
+    destination = root / name
+    if not destination.resolve().is_relative_to(root.resolve()):
+        raise ValueError(f"Sample output directory for {name!r} resolves outside the requested output root.")
+    return destination
+
+
 def _deep_merge(base: dict, overrides: dict) -> dict:
     """Recursively merge *overrides* into *base*, merging nested dicts instead of replacing them."""
     merged = base.copy()
@@ -1073,6 +1259,18 @@ def _deep_merge(base: dict, overrides: dict) -> dict:
         else:
             merged[key] = value
     return merged
+
+
+_LAUNCH_DIR: contextvars.ContextVar[Path | None] = contextvars.ContextVar("_LAUNCH_DIR", default=None)
+
+
+def current_launch_dir() -> Path:
+    """The folder the current spec file was loaded from, or the current folder outside spec loading.
+
+    Spec files are validated inside a chdir to their own folder; this keeps the folder the run was in
+    just before that chdir available to validators that need it.
+    """
+    return _LAUNCH_DIR.get() or Path.cwd()
 
 
 def _from_file(cls: type[_PydanticModelT], path: Path, override_data: dict[str, Any]) -> list[_PydanticModelT]:
@@ -1093,6 +1291,17 @@ def _from_file(cls: type[_PydanticModelT], path: Path, override_data: dict[str, 
     # Validate data
     # Input paths are relative to the file path
     path = path.expanduser().absolute()
+    launch_token = _LAUNCH_DIR.set(Path.cwd())
+    try:
+        objs = _validate_in_spec_dir(cls, path, data_list, override_data)
+    finally:
+        _LAUNCH_DIR.reset(launch_token)
+    return objs
+
+
+def _validate_in_spec_dir(
+    cls: type[_PydanticModelT], path: Path, data_list: list[Any], override_data: dict[str, Any]
+) -> list[_PydanticModelT]:
     with contextlib.chdir(path.parent):
         objs: list[_PydanticModelT] = []
         for i, data in enumerate(data_list):
