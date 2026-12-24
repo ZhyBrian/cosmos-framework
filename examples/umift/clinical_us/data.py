@@ -635,6 +635,19 @@ def _read_derived_labels(take: _Take, start: int) -> WindowLabels:
     stop = start + WINDOW_FRAMES
     with take.pixels.open("rb") as stream:
         image_shape, _ = _npy_header(stream)
+    # Evaluation-only sidecars avoid exporting masks for every unscored frame.
+    selected = _local_child(directory, f"roi_{start}.npz")
+    if selected.is_file():
+        with np.load(selected, allow_pickle=False) as archive:
+            if int(archive["start"]) != start or archive["take_id"].item() != directory.name:
+                raise ClinicalDataError("derived ROI window mismatch")
+            nodule, nipple, flags = (archive[key] for key in ("nodule", "nipple", "nipple_interpolated"))
+        target = (WINDOW_FRAMES, *image_shape[1:])
+        if any(a.shape != target or a.dtype != np.bool_ for a in (nodule, nipple)):
+            raise ClinicalDataError("invalid derived ROI geometry")
+        if flags.shape != (WINDOW_FRAMES,) or flags.dtype != np.bool_ or np.any(flags & ~nipple.any(axis=(1, 2))):
+            raise ClinicalDataError("invalid interpolation flags")
+        return WindowLabels(nodule, nipple, flags)
     dtypes = (np.dtype(np.bool_), np.dtype(np.uint8))
     masks = []
     for name in ("nodule.npy", "nipple.npy"):

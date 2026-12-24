@@ -343,3 +343,19 @@ def test_action_scale_and_physical_static():
     stats = ActionStats(STATIC, np.ones(10))
     np.testing.assert_array_equal(stats.normalize(STATIC), np.zeros(10))
     np.testing.assert_array_equal(physical_action_matrices(STATIC[None])[0], np.eye(4))
+
+
+def test_roi_sidecar_is_bound_to_the_scored_take_and_start(tmp_path):
+    folder, frames = _derived_take(tmp_path)
+    reader = ClinicalUSData(tmp_path, [TakeSelection("u1")])
+    ref = WindowRef("u1", 1)
+    masks = np.zeros_like(frames[:21], dtype=bool)
+    masks[10, 0, 0] = True
+    values = dict(take_id="u1", start=1, nodule=masks, nipple=masks, nipple_interpolated=masks.any((1, 2)))
+    np.savez_compressed(folder / "roi_1.npz", **values)
+    np.testing.assert_array_equal(reader.read_labels(ref).nodule, masks)
+    for change in (dict(take_id="u2"), dict(start=0), dict(nodule=masks[1:]), dict(nipple=np.zeros_like(masks))):
+        np.savez_compressed(folder / "roi_1.npz", **(values | change))
+        with pytest.raises(ClinicalDataError):
+            reader.read_labels(ref)
+        np.testing.assert_array_equal(reader.read_training(ref).history, frames[1:6])

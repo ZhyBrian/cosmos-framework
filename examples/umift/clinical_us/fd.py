@@ -68,6 +68,8 @@ def _sample(
 
 
 def _video(frames: Any, count: int, prepare: Callable) -> tuple[torch.Tensor, Any]:
+    if hasattr(frames, "flags") and not frames.flags.writeable:
+        frames = frames.copy()
     frames = torch.as_tensor(frames)
     if frames.dtype != torch.uint8 or frames.ndim != 3 or frames.shape[0] != count:
         raise ValueError(f"FD requires {count} grayscale uint8 frames")
