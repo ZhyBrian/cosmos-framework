@@ -69,6 +69,11 @@ def settings(**overrides):
 def test_symmetric_padding_and_native_roundtrip():
     geometry = us0.Geometry.make((600, 650), 32, None)
     assert geometry.padding == (4, 4, 11, 11)
+    native = np.arange(600 * 650, dtype=np.uint8).reshape(1, 600, 650)
+    canvas = geometry.pad_uint8(native)
+    assert canvas.shape == (1, 608, 672)
+    assert np.count_nonzero(canvas) == np.count_nonzero(native)
+    np.testing.assert_array_equal(geometry.crop(canvas), native)
     frames = np.arange(256, dtype=np.uint8).reshape(1, 16, 16)
     geometry = us0.Geometry.make((16, 16), 32, None)
     wrapped = geometry.encode(frames)

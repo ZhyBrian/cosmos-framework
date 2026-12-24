@@ -73,7 +73,7 @@ enabled = false
 
 [checkpoint]
 load_path = "${{oc.env:BASE_CHECKPOINT_PATH}}"
-save_iter = {steps // 4}
+save_iter = {steps if probe else steps // 4}
 dcp_async_mode_enabled = false
 
 [dataloader_train]

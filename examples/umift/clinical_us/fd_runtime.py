@@ -146,6 +146,8 @@ def register_experiment() -> None:
     experiment.job.name = fd.EXPERIMENT
     experiment.job.project = "cosmos3_clinical_us"
     experiment.model.config.tokenizer.vae_path = "${oc.env:WAN_VAE_PATH}"
+    # The native 608x672 canvas uses tier 480. Both 5 and 21 frames fit 1 + 4k.
+    experiment.model.config.tokenizer.encode_chunk_frames["480"] = 4
     experiment.optimizer._target_ = L(build_checked_optimizer)()._target_
     experiment.optimizer.optimizer_type = "adamw"
     experiment.optimizer.keys_to_select = list(fd.TRAINABLE_MODULES)
@@ -200,6 +202,7 @@ def load_model(sft_toml: str | Path, checkpoint: str | Path, *, extra_overrides:
     model_dict = unstructure_config(resolved.model, invalid="ignore")
     cfg = model_dict["config"]
     if (not cfg["action_gen"] or not cfg["vision_gen"] or cfg["sound_gen"] or cfg["ema"]["enabled"]
+            or cfg["tokenizer"]["encode_chunk_frames"]["480"] != 4
             or list(cfg["tokenizer"]["encode_exact_durations"]) != [fd.WINDOW_FRAMES]):
         raise ValueError("FD evaluation requires the raw H5 video-action graph")
     checkpoint = Path(checkpoint)

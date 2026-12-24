@@ -173,7 +173,7 @@ def test_approved_toml_pairs():
         SFTExperimentConfig.model_validate(b)
         assert a["job"].pop("name") != b["job"].pop("name")
         assert a == b
-        assert a["checkpoint"]["save_iter"] == steps // 4
+        assert a["checkpoint"]["save_iter"] == (steps if probe else steps // 4)
         assert a["trainer"]["grad_accum_iter"] == 8
         assert "optimizer.lr_multipliers.action2llm=5.0" in build_hydra_overrides(a)
     with pytest.raises(ValueError, match="multiple of four"):
