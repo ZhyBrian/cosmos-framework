@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import json
 import sys
 
@@ -63,7 +65,7 @@ def _fixture(tmp_path, split):
     ], cases, base
 
 
-def _mock_cosmos(monkeypatch, *, perturb_reload=False):
+def _mock_cosmos(monkeypatch, *, perturb_reload=False, fail_static=False):
     from types import SimpleNamespace
 
     calls, loads = [], []
@@ -91,6 +93,8 @@ def _mock_cosmos(monkeypatch, *, perturb_reload=False):
             assert batch["conditioning_fps"].tolist() == [20]
             assert int(batch["domain_id"][0]) == 1
             calls.append((seed[0], action[0, 0].item()))
+            if fail_static and not torch.any(action[:, 0]):
+                raise RuntimeError("failed static branch")
             real_history = video[:, :5].float()
             now = real_history[:, -1:]
             future = now + torch.cumsum(action[:, 0], 0)[None, :, None, None] * 1000 + self.offset
@@ -162,7 +166,9 @@ def _benchmark_args(args, cases, mode):
 def test_benchmark_real_adapter_and_serial_baseline(tmp_path, monkeypatch, capsys, mode):
     args, cases, base = _fixture(tmp_path, "dev")
     calls, loads = _mock_cosmos(monkeypatch)
+    scores = tmp_path / "scores.jsonl.gz"
     monkeypatch.setattr(sys, "argv", _benchmark_args(args, cases, mode) + [
+        "--score-file", str(scores),
         "--reference-checkpoint", str(base), "--base-cache-root", str(tmp_path),
     ])
     assert runner.main() == 0
@@ -171,11 +177,35 @@ def test_benchmark_real_adapter_and_serial_baseline(tmp_path, monkeypatch, capsy
     assert result["complete"] and result["seed_evaluations"] == 6
     assert result["baseline_failures"] == 0
     assert result["patients"] == 2
+    assert result["scores_sha256"] == hashlib.sha256(scores.read_bytes()).hexdigest()
+    raw = gzip.decompress(scores.read_bytes())
+    assert b"private-group-" not in raw and b"anonymous-" not in raw and bytes(tmp_path) not in raw
+    rows = [json.loads(line) for line in raw.splitlines()]
+    assert {(row["case"], row["seed"]) for row in rows} == {(i, s) for i in range(2) for s in (41, 44, 47)}
+    assert all(row["score"]["patient_id"] == row["base_score"]["patient_id"] for row in rows)
+    assert sum(len(row["score"]["frames"]) for row in rows) == result["coverage"]["expected_targets"]
+    assert scores.stat().st_mode & 0o077 == 0
     assert loads == ["base", "checkpoint"]
     assert len(calls) == (24 if mode == "short" else 72)
     assert result["coverage"]["expected_targets"] == (96 if mode == "short" else 216)
     assert not list(tmp_path.glob("us-fd-reference-*"))
     assert result["paired_correct_vs"]["mismatch"]["paired_frames"] == result["coverage"]["expected_targets"]
+
+
+@pytest.mark.parametrize("fail_static", (False, True))
+def test_no_eligible_mismatch_preserves_coverage_and_other_errors(tmp_path, monkeypatch, capsys, fail_static):
+    args, cases, _ = _fixture(tmp_path, "dev")
+    roster = json.loads(cases.read_text())
+    roster["long_cases"] = roster["long_cases"][:1]
+    cases.write_text(json.dumps(roster))
+    _mock_cosmos(monkeypatch, fail_static=fail_static)
+    monkeypatch.setattr(sys, "argv", _benchmark_args(args, cases, "long"))
+    assert runner.main() == int(fail_static)
+    result = json.loads(capsys.readouterr().out)
+    assert not result["complete"] and result["execution_complete"] == (not fail_static)
+    assert result["missing_mismatch_runs"] == result["seed_evaluations"] == 3
+    assert result["paired_correct_vs"]["mismatch"]["paired_frames"] == 0
+    assert result["paired_correct_vs"]["static"]["paired_frames"] == (0 if fail_static else 108)
 
 
 def test_split_and_case_rosters_fail_closed(tmp_path):

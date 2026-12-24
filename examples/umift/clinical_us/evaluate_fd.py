@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import gc
+import gzip
 import hashlib
 import json
 import os
@@ -323,6 +324,24 @@ def _review(args, cases):
         yield sink
 
 
+def _write_scores(path, results, cases, groups):
+    """Keep frame metrics for CPU reanalysis without exporting IDs, image arrays or paths."""
+    indices = {case: i for i, case in enumerate(cases)}
+    people = {name: i for i, name in enumerate(sorted(set(groups.values())))}
+    with path.open("xb") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        with gzip.open(stream, "wt", encoding="utf-8", compresslevel=1) as out:
+            for result in results:
+                row = asdict(result)
+                row["case"] = indices[result.case]
+                for key in ("score", "base_score"):
+                    if row[key] is not None:
+                        row[key]["patient_id"] = people[row[key]["patient_id"]]
+                out.write(json.dumps(row, allow_nan=False, separators=(",", ":")) + "\n")
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def benchmark(args, settings: Settings) -> dict:
     from examples.umift.clinical_us import benchmark as suite
 
@@ -337,6 +356,10 @@ def benchmark(args, settings: Settings) -> dict:
     if args.mode == "long" and (not np.isfinite(args.pad_dt_s) or args.pad_dt_s <= 0):
         raise ValueError("Set a positive interval for synthetic padding at the final block.")
     source, windows, groups = _get_manifest(args.manifest, args.split)
+    if args.score_file is not None:
+        _output_directory(args.score_file.parent)
+        if args.score_file.exists():
+            raise FileExistsError("Specify an unused score file before running inference.")
     approved = set(windows)
     cases = _cases(args.cases, args.mode, args.split, approved, groups)
     donors = cases if args.donor_cases is None else _cases(args.donor_cases, args.mode, args.split, approved, groups)
@@ -361,6 +384,8 @@ def benchmark(args, settings: Settings) -> dict:
     summary = suite.summarize_benchmark(
         results, bootstrap_draws=args.bootstrap_draws, seed=args.bootstrap_seed, confidence=args.confidence,
     )
+    if args.score_file is not None and _rank() == 0:
+        summary["scores_sha256"] = _write_scores(args.score_file, results, cases, groups)
     missing_pairs = sum(result.mismatch is None for result in results)
     baseline_failures = sum(result.base_score is not None and bool(result.base_score.failures) for result in results)
     return {
@@ -373,6 +398,12 @@ def benchmark(args, settings: Settings) -> dict:
         "donor_cases_sha256": hashlib.sha256((args.donor_cases or args.cases).read_bytes()).hexdigest(),
         "checkpoint_metadata_sha256": hashlib.sha256(_dcp_metadata(args.checkpoint).read_bytes()).hexdigest(),
         "complete": summary["failed_windows"] == 0 and baseline_failures == 0,
+        "execution_complete": baseline_failures == 0 and all(
+            not result.score.failures or (
+                result.mismatch is None and result.score.failures == {"mismatch": "no_eligible_mismatch"}
+            )
+            for result in results
+        ),
     }
 
 
@@ -404,6 +435,7 @@ def _parser() -> argparse.ArgumentParser:
         evaluation.add_argument("--split", required=True, choices=("dev", "blind"))
         evaluation.add_argument("--cases", required=True, type=Path)
         evaluation.add_argument("--donor-cases", type=Path)
+        evaluation.add_argument("--score-file", type=Path, help="New private gzip JSONL of anonymous per-frame scores.")
         evaluation.add_argument("--seeds", required=True, type=int, nargs="+")
         evaluation.add_argument("--ring-px", required=True, type=int)
         evaluation.add_argument("--max-direction-cosine", required=True, type=float)
@@ -440,7 +472,7 @@ def main() -> int:
             passed = report["action_response_passed"] and report["reload_passed"]
         else:
             report = benchmark(args, settings)
-            passed = report["complete"]
+            passed = report["execution_complete"]
     if _rank() == 0:
         print(json.dumps(report, indent=2, allow_nan=False), flush=True)
     return int(not passed)
